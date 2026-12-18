@@ -27,6 +27,7 @@ export const handler = router({
 
 // ---- Event bus: table changes -> alerts
 interface StreamRecord {
+  eventName?: 'INSERT' | 'MODIFY' | 'REMOVE';
   dynamodb: { Keys: Record<string, any>; NewImage?: Record<string, any>; OldImage?: Record<string, any> };
 }
 
@@ -46,6 +47,10 @@ export async function onChange(ev: EventBridgeEvent<'TableChange', StreamRecord>
     });
     return;
   }
+
+  // Hospital rules react to real updates only. Inserts and deletes are a reset / re-seed, and the
+  // district looks half-empty in the middle of one (it raised a false "ICU at 90%" before this check).
+  if (pk.startsWith('HOSP#') && ev.detail.eventName !== 'MODIFY') return;
 
   // Oxygen dropped below 4 hours.
   if (pk.startsWith('HOSP#') && keys.SK === 'META' && typeof n.o2Hours === 'number' && n.o2Hours < 4 && !(o.o2Hours < 4)) {
