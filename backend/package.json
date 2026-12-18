@@ -16,12 +16,14 @@
     "smoke": "tsx scripts/smoke.ts",
     "live-check": "tsx scripts/live-check.ts",
     "deploy:web": "bash scripts/deploy-web.sh",
-    "drive": "tsx scripts/drive.ts"
+    "drive": "tsx scripts/drive.ts",
+    "triage-eval": "tsx scripts/triage-eval.ts"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "dependencies": {
+    "@aws-sdk/client-bedrock-runtime": "^3.1193.0",
     "@aws-sdk/client-dynamodb": "^3.1193.0",
     "@aws-sdk/client-geo-routes": "^3.1193.0",
     "@aws-sdk/client-sfn": "^3.1193.0",

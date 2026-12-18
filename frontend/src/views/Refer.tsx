@@ -1,9 +1,9 @@
 // Referring doctor (and hospital desk / control room): describe the patient, see ranked beds with
 // reasons, hold one, and follow the transfer. Losing a race falls through to the next hospital.
-import { useMemo, useState, type FormEvent } from 'react';
+import { useMemo, useRef, useState, type FormEvent } from 'react';
 import { PRIORITIES, WARDS, type Candidate, type MatchResult, type ScoreParts, type Needs, type Priority, type Referral, type Ward } from '@shared/types';
 import type { User } from '../lib/auth';
-import { api } from '../lib/api';
+import { api, type TriageResult } from '../lib/api';
 import { DEPARTMENTS, EQUIPMENT, STATE_LABEL, WARD_NAMES, ago, cx, hhmm, isActive, minsUntil } from '../lib/format';
 import { useAction, useNow, usePoll } from '../lib/hooks';
 import { Btn, Countdown, Empty, ErrorLine, PriorityTag, Section, StateTrack } from '../components/ui';
@@ -47,6 +47,8 @@ export function Refer({ user }: { user: User }) {
   const [f, setF] = useState<Form>(BLANK);
   const [match, setMatch] = useState<MatchResult | null>(null);
   const [current, setCurrent] = useState<Referral | null>(null);
+  const [note, setNote] = useState('');
+  const [ai, setAi] = useState<TriageResult | null>(null);
   const act = useAction();
   const now = useNow(15_000);
 
@@ -62,6 +64,32 @@ export function Refer({ user }: { user: User }) {
 
   const needs: Needs = { ward: f.ward, equipment: f.equipment, department: f.department || undefined };
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setF((p) => ({ ...p, [k]: v }));
+
+  /** AI triage: note -> filled form -> ranked beds. The doctor still reviews and presses Refer. */
+  function fillFromNote() {
+    act.run('triage', async () => {
+      if (isControl && !fromId) throw new Error('Choose the hospital the patient is at first');
+      const r = await api.triage(note);
+      const t = r.suggestion;
+      const str = (v: number | null) => (v === null ? '' : String(v));
+      const next: Form = {
+        ...f,
+        label: t.patientLabel,
+        age: str(t.ageYears),
+        sex: t.sex ?? '',
+        spo2: str(t.spo2),
+        rr: str(t.respRate),
+        notes: note.trim(),
+        ward: t.ward,
+        equipment: t.equipment,
+        department: t.department ?? '',
+        priority: t.priority,
+      };
+      setF(next);
+      setAi(r);
+      setMatch(await api.match({ ward: next.ward, equipment: next.equipment, department: next.department || undefined }, next.priority, fromId));
+    });
+  }
 
   function findBeds(e?: FormEvent) {
     e?.preventDefault();
@@ -104,6 +132,8 @@ export function Refer({ user }: { user: User }) {
 
   function startNew() {
     setF(BLANK);
+    setNote('');
+    setAi(null);
     setMatch(null);
     setCurrent(null);
     act.setError(null);
@@ -125,6 +155,24 @@ export function Refer({ user }: { user: User }) {
         {/* ---------- patient + needs */}
         <Section title={live ? `Referral ${live.id}` : 'New referral'} aside={live && <Btn variant="quiet" onClick={startNew}>Start a new referral</Btn>}>
           <form onSubmit={findBeds} className="space-y-6">
+            {!live && (
+              <div className="border-l-[3px] border-ink bg-sheet p-4">
+                <div className="flex items-baseline justify-between">
+                  <span className="label !text-ink-2">Clinical note</span>
+                  <span className="text-[11px] text-ink-3">AI fills the form; you check it</span>
+                </div>
+                <textarea className="mt-2 w-full" rows={3} value={note} onChange={(e) => setNote(e.target.value)}
+                  placeholder="Type or dictate, e.g. “4 yr old boy, sats 84% on room air, RR 48, chest indrawing, needs ventilation”" />
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <Btn type="button" variant="primary" busy={act.busy === 'triage'} disabled={note.trim().length < 8 || !!act.busy} onClick={fillFromNote}>
+                    Fill from note
+                  </Btn>
+                  <Dictate onText={(t) => setNote((n) => (n ? n.trimEnd() + ' ' : '') + t)} />
+                  {act.busy === 'triage' && <span className="text-xs text-ink-3">Reading the note…</span>}
+                </div>
+                {ai && <AiPanel r={ai} />}
+              </div>
+            )}
             <fieldset disabled={lockedForm} className="space-y-6 disabled:opacity-70">
               {isControl && (
                 <label className="block">
@@ -306,6 +354,68 @@ export function Transport({ r, now }: { r: Referral; now: number }) {
       </div>
       <p className="col-span-3 mt-1 text-xs text-ink-3">{r.etaSource === 'road' ? 'Road route in current traffic, updated from the crew’s GPS.' : 'Straight-line estimate.'}</p>
     </div>
+  );
+}
+
+/** What the AI decided, what the safety rules changed, and what the note leaves out. */
+function AiPanel({ r }: { r: TriageResult }) {
+  const t = r.suggestion;
+  return (
+    <div className="mt-4 border-t border-rule pt-3 text-[13px]">
+      <p className="flex flex-wrap items-center gap-2">
+        <PriorityTag p={t.priority} />
+        <span className="font-semibold">{t.ward}</span>
+        {t.equipment.length > 0 && <span className="text-ink-2">+ {t.equipment.map((e) => EQUIPMENT[e] ?? e).join(', ')}</span>}
+        {t.department && <span className="text-ink-2">· {DEPARTMENTS[t.department] ?? t.department}</span>}
+        <span className="ml-auto text-[11px] text-ink-3">Amazon Nova · {(r.latencyMs / 1000).toFixed(1)} s</span>
+      </p>
+      {t.reasons.length > 0 && (
+        <ul className="mt-2 list-disc pl-5 text-ink-2">{t.reasons.map((x, i) => <li key={i}>{x}</li>)}</ul>
+      )}
+      {r.adjustments.length > 0 && (
+        <div className="mt-2">
+          <p className="label">Safety rules changed</p>
+          <ul className="mt-1 space-y-0.5">
+            {r.adjustments.map((a, i) => <li key={i} className="border-l-2 border-held pl-2">{a}</li>)}
+          </ul>
+        </div>
+      )}
+      {t.missing.length > 0 && (
+        <p className="mt-2 text-crit">Not in the note: {t.missing.join(', ')}. Add it below if you can.</p>
+      )}
+      <p className="mt-2 text-[11px] text-ink-3">Suggestion only. Check every field below before you refer; beds are allocated by rules, not by the AI.</p>
+    </div>
+  );
+}
+
+/** Browser speech-to-text (Chrome/Edge), Indian English. Hidden where unsupported. */
+function Dictate({ onText }: { onText: (t: string) => void }) {
+  const [on, setOn] = useState(false);
+  const recRef = useRef<any>(null);
+  const SR = (window as any).SpeechRecognition ?? (window as any).webkitSpeechRecognition;
+  if (!SR) return null;
+  function toggle() {
+    if (on) {
+      recRef.current?.stop();
+      return;
+    }
+    const rec = new SR();
+    rec.lang = 'en-IN';
+    rec.interimResults = false;
+    rec.continuous = true;
+    rec.onresult = (e: any) => {
+      for (let i = e.resultIndex; i < e.results.length; i++) if (e.results[i].isFinal) onText(e.results[i][0].transcript.trim());
+    };
+    rec.onend = () => setOn(false);
+    rec.onerror = () => setOn(false);
+    recRef.current = rec;
+    rec.start();
+    setOn(true);
+  }
+  return (
+    <Btn type="button" variant={on ? 'danger' : 'ghost'} onClick={toggle}>
+      {on ? <><span className="pulse inline-block size-2 rounded-full bg-crit" /> Stop dictating</> : 'Dictate'}
+    </Btn>
   );
 }
 

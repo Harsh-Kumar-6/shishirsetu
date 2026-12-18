@@ -219,6 +219,26 @@ Resources:
       BuildMethod: esbuild
       BuildProperties: { Minify: true, Target: es2022, Sourcemap: true, EntryPoints: [src/handlers/crew.ts] }
 
+  TriageFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: triage.handler
+      CodeUri: .
+      Timeout: 28 # HTTP API gives up at 30 s
+      Environment: { Variables: { TRIAGE_MODEL: us.amazon.nova-2-lite-v1:0 } }
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [bedrock:InvokeModel]
+              Resource:
+                - !Sub arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/us.amazon.nova-2-lite-v1:0
+                - arn:aws:bedrock:*::foundation-model/amazon.nova-2-lite-v1:0 # US profile routes across US regions
+      Events:
+        Triage: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: /triage } }
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties: { Minify: true, Target: es2022, Sourcemap: true, EntryPoints: [src/handlers/triage.ts] }
+
   # ---------- referral saga (section 06): match -> hold -> offer -> next hospital on decline / timeout
   SagaFunction:
     Type: AWS::Serverless::Function

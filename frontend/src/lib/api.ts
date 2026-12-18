@@ -62,7 +62,30 @@ export interface CrewJob {
   to?: Place | null;
 }
 
+export interface TriageSuggestion {
+  patientLabel: string;
+  ageYears: number | null;
+  sex: 'M' | 'F' | 'O' | null;
+  spo2: number | null;
+  respRate: number | null;
+  ward: Needs['ward'];
+  equipment: string[];
+  department: string | null;
+  priority: Priority;
+  reasons: string[];
+  missing: string[];
+}
+
+export interface TriageResult {
+  suggestion: TriageSuggestion;
+  model: TriageSuggestion;
+  adjustments: string[];
+  modelId: string;
+  latencyMs: number;
+}
+
 export const api = {
+  triage: (note: string) => call<TriageResult>('POST', '/triage', { note }),
   hospitals: () => call<{ hospitals: Hospital[]; at: string }>('GET', '/hospitals'),
   hospital: (id: string) => call<{ hospital: Hospital }>('GET', `/hospitals/${id}`),
   capacity: (id: string, b: { ward: Ward; occupiedDelta?: number; totalDelta?: number }) =>
