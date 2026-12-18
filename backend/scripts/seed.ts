@@ -128,7 +128,8 @@ async function main() {
   // 3. ambulances (GSI2 = free ambulances)
   for (const a of AMBULANCES) {
     items.push({ ...key.amb(a.id), type: 'AMB', ...a, status: 'free', crew: `crew.${a.id}`,
-      GSI2PK: gsi.ambulanceStatus('free'), GSI2SK: `AMB#${a.id}`, updatedAt: at });
+      GSI1PK: `DISTAMB#${district}`, GSI1SK: `AMB#${a.id}`, // district list (control map, crew lookup)
+      GSI2PK: gsi.ambulanceStatus('free'), GSI2SK: `AMB#${a.id}`, updatedAt: at }); // sparse: free units only
   }
   await batch(ddb, TABLE, items.map((Item) => ({ PutRequest: { Item } })));
 
@@ -145,8 +146,7 @@ async function main() {
     ['doctor.a', 'Doctor', 'A'],
     ['doctor.b', 'Doctor', 'B'],
     ...HOSPITALS.map((h) => [`desk.${h.id.toLowerCase()}`, 'HospitalDesk', h.id] as [string, string, string]),
-    ['crew.01', 'Crew'],
-    ['crew.02', 'Crew'],
+    ...AMBULANCES.map((a) => [`crew.${a.id}`, 'Crew'] as [string, string]),
   ];
   const cognito = new CognitoIdentityProviderClient({ region: out.Region });
   for (const [username, group, hospitalId] of users) {

@@ -4,3 +4,6 @@ dist/
 *.env
 .env*
 !.env.example
+
+# personal notes, not for the repo
+TESTING.md

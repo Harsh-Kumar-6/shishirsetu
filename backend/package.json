@@ -15,13 +15,16 @@
     "deploy": "sam build && sam deploy",
     "smoke": "tsx scripts/smoke.ts",
     "live-check": "tsx scripts/live-check.ts",
-    "deploy:web": "bash scripts/deploy-web.sh"
+    "deploy:web": "bash scripts/deploy-web.sh",
+    "drive": "tsx scripts/drive.ts"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "dependencies": {
     "@aws-sdk/client-dynamodb": "^3.1193.0",
+    "@aws-sdk/client-geo-routes": "^3.1193.0",
+    "@aws-sdk/client-sfn": "^3.1193.0",
     "@aws-sdk/lib-dynamodb": "^3.1193.0",
     "@aws-sdk/util-dynamodb": "^3.996.11",
     "zod": "^3.25.76"
@@ -29,7 +32,6 @@
   "devDependencies": {
     "@aws-sdk/client-cloudformation": "^3.1193.0",
     "@aws-sdk/client-cognito-identity-provider": "^3.1193.0",
-    "@aws-sdk/client-sfn": "^3.1193.0",
     "@types/aws-lambda": "^8.10.165",
     "@types/node": "^26.6.12",
     "esbuild": "^0.28.2",

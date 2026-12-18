@@ -1,7 +1,8 @@
 // λ saga steps, called by the referral state machine (section 06 of the approach doc).
 // Every step re-reads the referral and is safe to retry: Step Functions may run a step twice,
 // and a desk may click Accept in the same second the offer times out.
-import { districtSnapshot } from '../lib/capacity';
+import { dispatch } from '../lib/ambulances';
+import { districtSnapshot, getHospital } from '../lib/capacity';
 import { HttpError } from '../lib/http';
 import { placeHold, releaseHold } from '../lib/holds';
 import { rankHospitals } from '../lib/matcher';
@@ -15,7 +16,8 @@ type StepEvent =
   | { action: 'offer'; refId: string; hospitalId: string; token: string }
   | { action: 'expire'; refId: string }
   | { action: 'escalate'; refId: string }
-  | { action: 'resume'; refId: string };
+  | { action: 'resume'; refId: string }
+  | { action: 'dispatch'; refId: string };
 
 const BY = 'saga';
 const AFTER_ACCEPT: ReferralState[] = ['CONFIRMED', 'DISPATCHED', 'PICKED_UP', 'IN_TRANSIT', 'ARRIVED', 'HANDED_OVER'];
@@ -75,6 +77,14 @@ export async function handler(ev: StepEvent): Promise<Record<string, unknown>> {
         await transitionState(ref.id, 'MATCHING', 'ESCALATED', BY, 'no hospital can take this patient · control room alerted');
       }
       return { state: (await getReferral(ref.id)).state };
+    }
+
+    case 'dispatch': {
+      // Accepted: send the best free ambulance. Not CONFIRMED any more = already dispatched or cancelled.
+      if (ref.state !== 'CONFIRMED' || !ref.toHospitalId) return { done: true, state: ref.state };
+      const [from, to] = await Promise.all([getHospital(ref.fromHospitalId), getHospital(ref.toHospitalId)]);
+      const r = await dispatch(ref, from, to);
+      return r ? { done: true, ambulanceId: r.ambulance.id, etaMin: r.toPickup.minutes } : { done: false, reason: 'no free ambulance' };
     }
 
     case 'resume': {

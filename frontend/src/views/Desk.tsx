@@ -5,12 +5,13 @@ import { api, ApiError } from '../lib/api';
 import { DEPARTMENTS, EQUIPMENT, WARD_NAMES, ago, cx, hhmm } from '../lib/format';
 import { useAction, useNow, usePoll } from '../lib/hooks';
 import { BedLegend, BedStrip, Btn, Countdown, Empty, ErrorLine, PriorityTag, Section, StateTrack, Stepper } from '../components/ui';
+import { Transport } from './Refer';
 
 const EN_ROUTE = ['CONFIRMED', 'DISPATCHED', 'PICKED_UP', 'IN_TRANSIT', 'ARRIVED'];
 
 export function Desk({ hospitalId }: { hospitalId: string }) {
   const district = usePoll(() => api.hospitals(), 4000, [], (m) => m.t === 'hospital');
-  const refs = usePoll(() => api.referrals(), 3000, [], (m) => m.t === 'referral' && (m.to === hospitalId || m.prevTo === hospitalId || m.from === hospitalId));
+  const refs = usePoll(() => api.referrals(), 3000, [], (m) => (m.t === 'referral' && (m.to === hospitalId || m.prevTo === hospitalId || m.from === hospitalId)) || m.t === 'ambulance');
   const act = useAction();
   const now = useNow(1000);
 
@@ -88,6 +89,7 @@ export function Desk({ hospitalId }: { hospitalId: string }) {
                     <span className="text-[13px] text-ink-3">from {names[r.fromHospitalId]} · accepted {hhmm(r.updatedAt)} ({ago(r.updatedAt, now)} ago)</span>
                   </div>
                   <StateTrack state={r.state} />
+                  {r.ambulanceId && <Transport r={r} now={now} />}
                   <Btn className="mt-3" variant="ghost" busy={act.busy === `handover:${r.id}`} disabled={!!act.busy} onClick={() => respond(r, 'handover')}>
                     Patient received · bed now occupied
                   </Btn>

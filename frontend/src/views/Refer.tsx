@@ -4,7 +4,7 @@ import { useMemo, useState, type FormEvent } from 'react';
 import { PRIORITIES, WARDS, type Candidate, type MatchResult, type ScoreParts, type Needs, type Priority, type Referral, type Ward } from '@shared/types';
 import type { User } from '../lib/auth';
 import { api } from '../lib/api';
-import { DEPARTMENTS, EQUIPMENT, STATE_LABEL, WARD_NAMES, ago, cx, hhmm, isActive } from '../lib/format';
+import { DEPARTMENTS, EQUIPMENT, STATE_LABEL, WARD_NAMES, ago, cx, hhmm, isActive, minsUntil } from '../lib/format';
 import { useAction, useNow, usePoll } from '../lib/hooks';
 import { Btn, Countdown, Empty, ErrorLine, PriorityTag, Section, StateTrack } from '../components/ui';
 
@@ -48,6 +48,7 @@ export function Refer({ user }: { user: User }) {
   const [match, setMatch] = useState<MatchResult | null>(null);
   const [current, setCurrent] = useState<Referral | null>(null);
   const act = useAction();
+  const now = useNow(15_000);
 
   const district = usePoll(() => api.hospitals(), 15000);
   const names = useMemo(
@@ -197,6 +198,7 @@ export function Refer({ user }: { user: User }) {
                 {live.state === 'SOFT_HOLD' && detail.data?.hold && <Countdown until={detail.data.hold.expiresAt} />}
               </div>
               <div className="mt-5"><StateTrack state={live.state} /></div>
+              {live.ambulanceId && !['HANDED_OVER', 'CANCELLED'].includes(live.state) && <Transport r={live} now={now} />}
 
               {live.state === 'MATCHING' && (
                 <p className="mt-5 flex items-center gap-2 text-[13px] text-ink-2">
@@ -278,6 +280,31 @@ export function Refer({ user }: { user: User }) {
       <Section title={isControl ? 'All referrals' : 'Referrals from and to this hospital'}>
         <ReferralTable rows={mine.data?.referrals ?? []} names={names} onOpen={open} selected={live?.id} />
       </Section>
+    </div>
+  );
+}
+
+/** Ambulance + ETAs under the state track (doctor and desk). */
+export function Transport({ r, now }: { r: Referral; now: number }) {
+  const toPickup = r.state === 'DISPATCHED';
+  return (
+    <div className="mt-4 grid grid-cols-[auto_1fr_1fr] items-end gap-x-6 border-t border-rule pt-3 text-[13px]">
+      <div>
+        <p className="label">Ambulance</p>
+        <p className="num text-lg font-semibold">{r.ambulanceId}</p>
+      </div>
+      <div>
+        <p className="label">{toPickup ? 'At pickup in' : 'Picked up'}</p>
+        <p className="num text-lg font-semibold">{toPickup ? minsUntil(r.etaPickupAt, now) : '✓'}</p>
+      </div>
+      <div>
+        <p className="label">Arrives</p>
+        <p className="num text-lg font-semibold">
+          {r.state === 'ARRIVED' ? 'arrived' : r.etaArrivalAt ? `${hhmm(r.etaArrivalAt)}` : '—'}
+          {r.state !== 'ARRIVED' && r.etaArrivalAt && <span className="ml-2 text-xs font-normal text-ink-3">{minsUntil(r.etaArrivalAt, now)}</span>}
+        </p>
+      </div>
+      <p className="col-span-3 mt-1 text-xs text-ink-3">{r.etaSource === 'road' ? 'Road route in current traffic, updated from the crew’s GPS.' : 'Straight-line estimate.'}</p>
     </div>
   );
 }

@@ -14,12 +14,18 @@ interface StreamRecord {
 
 export type LiveMessage =
   | { t: 'hospital'; id: string }
+  | { t: 'ambulance'; id: string; refId?: string }
   | { t: 'referral'; id: string; state?: string; from?: string; to?: string; prevTo?: string };
 
 export function toMessage(r: StreamRecord): LiveMessage | null {
   const keys = unmarshall(r.dynamodb.Keys as any);
   const pk = String(keys.PK);
   if (pk.startsWith('HOSP#')) return { t: 'hospital', id: pk.slice(5) };
+  if (pk.startsWith('AMB#')) {
+    const n = r.dynamodb.NewImage ? unmarshall(r.dynamodb.NewImage as any) : {};
+    const o = r.dynamodb.OldImage ? unmarshall(r.dynamodb.OldImage as any) : {};
+    return { t: 'ambulance', id: pk.slice(4), refId: n.refId ?? o.refId };
+  }
   if (pk.startsWith('REF#') && keys.SK === 'META') {
     const n = r.dynamodb.NewImage ? unmarshall(r.dynamodb.NewImage as any) : {};
     const o = r.dynamodb.OldImage ? unmarshall(r.dynamodb.OldImage as any) : {};

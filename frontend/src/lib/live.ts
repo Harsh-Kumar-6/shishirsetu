@@ -9,6 +9,7 @@ const CHANNEL = '/district/north';
 
 export type LiveMessage =
   | { t: 'hospital'; id: string }
+  | { t: 'ambulance'; id: string; refId?: string }
   | { t: 'referral'; id: string; state?: string; from?: string; to?: string; prevTo?: string };
 
 type Status = 'off' | 'connecting' | 'live';

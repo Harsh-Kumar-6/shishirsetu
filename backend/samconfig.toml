@@ -6,7 +6,7 @@ stack_name = "shishirsetu"
 region = "us-east-1"
 
 [default.build.parameters]
-cached = true
+cached = false # a stale cache once hid a dependency change
 parallel = true
 
 [default.deploy.parameters]

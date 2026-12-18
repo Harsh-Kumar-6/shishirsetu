@@ -55,3 +55,10 @@ export function ago(iso: string, now: number) {
 }
 
 export const cx = (...xs: (string | false | null | undefined)[]) => xs.filter(Boolean).join(' ');
+
+/** "14 min" until an ISO time (or "now"), for ETAs. */
+export function minsUntil(iso: string | undefined, now: number) {
+  if (!iso) return '—';
+  const m = Math.round((new Date(iso).getTime() - now) / 60_000);
+  return m <= 0 ? 'now' : `${m} min`;
+}

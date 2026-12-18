@@ -95,6 +95,12 @@ export interface Referral {
   excluded?: string[];
   /** Hospital the doctor picked; the saga tries it first if it is still eligible. */
   preferredHospitalId?: string;
+  /** Set once an ambulance is dispatched. */
+  ambulanceId?: string;
+  etaPickupAt?: string;
+  etaArrivalAt?: string;
+  /** 'road' = Location Service route in current traffic; 'estimate' = straight-line fallback. */
+  etaSource?: 'road' | 'estimate';
   createdBy: string;
   createdAt: string;
   updatedAt: string;
@@ -151,4 +157,20 @@ export interface MatchResult {
   rejected: Rejected[];
   /** Weights used for this ranking (they depend on priority). */
   weights: ScoreParts;
+}
+
+export type AmbulanceStatus = 'free' | 'to_pickup' | 'with_patient' | 'at_hospital';
+
+export interface Ambulance {
+  id: string;
+  unitType: 'ALS' | 'BLS';
+  status: AmbulanceStatus;
+  lat: number;
+  lng: number;
+  crew: string;
+  baseHospitalId: string;
+  refId?: string;
+  /** When the road ETA was last recomputed from this unit's GPS (throttle). */
+  etaAt?: string;
+  updatedAt: string;
 }

@@ -1,17 +1,176 @@
-import { Section } from '../components/ui';
+// Ambulance crew app: phone-first. One big button for the next step, the two stops with ETAs,
+// and optional GPS sharing that keeps everyone's ETA honest.
+import { useEffect, useRef, useState } from 'react';
+import type { ReferralState } from '@shared/types';
+import { api } from '../lib/api';
+import { DEPARTMENTS, EQUIPMENT, cx, hhmm, minsUntil } from '../lib/format';
+import { useAction, useNow, usePoll } from '../lib/hooks';
+import { Btn, Empty, ErrorLine, PriorityTag, Section, StateTrack } from '../components/ui';
 
-/** The crew app (status buttons + GPS) is part of ambulance dispatch, which is built next. */
+const NEXT: Partial<Record<ReferralState, { to: 'PICKED_UP' | 'IN_TRANSIT' | 'ARRIVED'; label: (dest: string) => string }>> = {
+  DISPATCHED: { to: 'PICKED_UP', label: () => 'Patient on board' },
+  PICKED_UP: { to: 'IN_TRANSIT', label: (d) => `Leaving for ${d}` },
+  IN_TRANSIT: { to: 'ARRIVED', label: (d) => `Arrived at ${d}` },
+};
+
+const mapsLink = (p: { lat: number; lng: number }) =>
+  `https://www.google.com/maps/dir/?api=1&destination=${p.lat},${p.lng}&travelmode=driving`;
+
 export function Crew({ username }: { username: string }) {
+  const job = usePoll(() => api.crewMe(), 5000, [], (m) => m.t === 'ambulance' || m.t === 'referral');
+  const act = useAction();
+  const now = useNow(15_000);
+  const gps = useGps();
+
+  if (job.error && !job.data) return <ErrorLine>{job.error.message}</ErrorLine>;
+  if (!job.data) return <p className="label">Loading…</p>;
+  const { ambulance: unit, referral: ref, from, to } = job.data;
+  const next = ref ? NEXT[ref.state] : undefined;
+  const headingTo = ref?.state === 'DISPATCHED' ? from : to;
+
   return (
-    <div className="mx-auto max-w-md">
-      <Section title={`Unit · ${username}`}>
-        <p className="text-[15px]">No transfer assigned.</p>
-        <p className="mt-2 text-[13px] text-ink-3">
-          When the control room dispatches this unit, the patient, pickup and destination appear here with
-          <b className="text-ink-2"> Picked up</b>, <b className="text-ink-2">In transit</b> and <b className="text-ink-2">Arrived</b> buttons.
-          Ambulance dispatch is not built yet.
+    <div className="mx-auto max-w-lg space-y-8">
+      <div className="flex items-baseline justify-between border-b border-rule pb-3">
+        <div>
+          <p className="label">Unit</p>
+          <p className="num text-3xl font-semibold leading-none">
+            {unit.id} <span className="text-base text-ink-3">{unit.unitType}</span>
+          </p>
+        </div>
+        <p className={cx('label', unit.status === 'free' ? '!text-free' : '!text-held')}>
+          {unit.status === 'free' ? 'Available' : unit.status.replace('_', ' ')}
         </p>
-      </Section>
+      </div>
+
+      {!ref ? (
+        <Empty>
+          No transfer assigned. Stay ready: when a hospital accepts a patient near you, the job appears here
+          and your phone will show the pickup.
+        </Empty>
+      ) : (
+        <>
+          <Section title="Patient">
+            <div className="flex items-start gap-3">
+              <PriorityTag p={ref.priority} />
+              <div>
+                <p className="text-lg font-semibold leading-tight">{ref.patient.label}</p>
+                <p className="num mt-1 text-[13px] text-ink-2">
+                  {ref.patient.spo2 !== undefined && `SpO₂ ${ref.patient.spo2}% · `}
+                  {ref.patient.rr !== undefined && `RR ${ref.patient.rr} · `}
+                  {ref.needs.ward}
+                  {ref.needs.equipment.map((e) => ` + ${EQUIPMENT[e] ?? e}`)}
+                  {ref.needs.department && ` · ${DEPARTMENTS[ref.needs.department] ?? ref.needs.department}`}
+                </p>
+                {ref.patient.notes && <p className="mt-1 text-[13px] text-ink-3">“{ref.patient.notes}”</p>}
+              </div>
+            </div>
+          </Section>
+
+          <ol className="space-y-0 border-y border-rule">
+            <Stop n={1} label="Pickup" place={from?.name ?? ref.fromHospitalId} active={ref.state === 'DISPATCHED'} done={ref.state !== 'DISPATCHED'}
+              eta={ref.state === 'DISPATCHED' ? ref.etaPickupAt : undefined} now={now} />
+            <Stop n={2} label="Destination" place={to?.name ?? ref.toHospitalId ?? '—'} active={ref.state === 'PICKED_UP' || ref.state === 'IN_TRANSIT'}
+              done={ref.state === 'ARRIVED'} eta={ref.state !== 'ARRIVED' ? ref.etaArrivalAt : undefined} now={now} />
+          </ol>
+          {ref.etaSource && (
+            <p className="-mt-6 text-xs text-ink-3">
+              ETAs {ref.etaSource === 'road' ? 'from road routes in current traffic' : 'are straight-line estimates'}
+              {gps.on ? ', updated from your GPS' : ''}.
+            </p>
+          )}
+
+          <ErrorLine>{act.error}</ErrorLine>
+          {next ? (
+            <Btn className="h-16 w-full text-lg" variant={next.to === 'ARRIVED' ? 'accept' : 'primary'} busy={!!act.busy}
+              onClick={() => act.run('status', async () => {
+                await api.crewStatus(next.to);
+                await job.refresh();
+              })}>
+              {next.label(to?.name ?? 'hospital')}
+            </Btn>
+          ) : (
+            <p className="border-l-2 border-free px-3 py-2 text-[15px]">
+              Arrived. Hand the patient over; the desk at {to?.name} confirms on their screen.
+            </p>
+          )}
+          {headingTo && ref.state !== 'ARRIVED' && (
+            <a className="block text-center text-[13px] font-semibold text-action underline underline-offset-4" href={mapsLink(headingTo)} target="_blank" rel="noreferrer">
+              Directions to {headingTo.name}
+            </a>
+          )}
+
+          <StateTrack state={ref.state} />
+        </>
+      )}
+
+      <div className="flex items-center justify-between border-t border-rule pt-4 text-[13px]">
+        <div>
+          <p className="font-semibold">Share my location</p>
+          <p className="text-xs text-ink-3">
+            {gps.error ?? (gps.on ? (gps.lastSent ? `Sent ${hhmm(new Date(gps.lastSent).toISOString())}` : 'Waiting for GPS…') : 'Off: ETAs use the route only')}
+          </p>
+        </div>
+        <Btn variant={gps.on ? 'danger' : 'ghost'} onClick={gps.toggle}>{gps.on ? 'Stop' : 'Share'}</Btn>
+      </div>
+      <p className="text-center text-xs text-ink-3">Signed in as {username}</p>
     </div>
   );
+}
+
+function Stop({ n, label, place, active, done, eta, now }: { n: number; label: string; place: string; active: boolean; done: boolean; eta?: string; now: number }) {
+  return (
+    <li className={cx('flex items-center gap-4 py-4', n > 1 && 'border-t border-rule')}>
+      <span className={cx('num grid size-8 shrink-0 place-items-center text-sm font-semibold',
+        done ? 'bg-ink text-on-ink' : active ? 'pulse bg-held text-white' : 'shadow-[inset_0_0_0_1.5px_var(--rule)] text-ink-3')}>
+        {done ? '✓' : n}
+      </span>
+      <div className="min-w-0 flex-1">
+        <p className="label">{label}</p>
+        <p className={cx('text-[15px] font-semibold', done && 'text-ink-3')}>{place}</p>
+      </div>
+      {eta && (
+        <div className="text-right">
+          <p className="num text-xl font-semibold leading-none">{minsUntil(eta, now)}</p>
+          <p className="num text-xs text-ink-3">{hhmm(eta)}</p>
+        </div>
+      )}
+    </li>
+  );
+}
+
+/** Watches the phone's GPS and sends at most one position every 10 s while sharing is on. */
+function useGps() {
+  const [on, setOn] = useState(false);
+  const [lastSent, setLastSent] = useState<number | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const lastRef = useRef(0);
+
+  useEffect(() => {
+    if (!on) return;
+    if (!('geolocation' in navigator)) {
+      setError('This device has no GPS');
+      setOn(false);
+      return;
+    }
+    const id = navigator.geolocation.watchPosition(
+      (pos) => {
+        if (Date.now() - lastRef.current < 10_000) return;
+        lastRef.current = Date.now();
+        api.crewLocation(pos.coords.latitude, pos.coords.longitude)
+          .then(() => {
+            setLastSent(Date.now());
+            setError(null);
+          })
+          .catch((e) => setError((e as Error).message));
+      },
+      (e) => {
+        setError(e.code === e.PERMISSION_DENIED ? 'Location permission denied' : 'GPS unavailable');
+        setOn(false);
+      },
+      { enableHighAccuracy: true, maximumAge: 5000 },
+    );
+    return () => navigator.geolocation.clearWatch(id);
+  }, [on]);
+
+  return { on, lastSent, error, toggle: () => setOn((v) => !v) };
 }

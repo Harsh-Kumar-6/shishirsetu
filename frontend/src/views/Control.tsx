@@ -1,6 +1,6 @@
 // District control room: the whole district on one screen. Night-shift theme by default.
 import { useMemo, useState } from 'react';
-import { WARDS, type Hospital, type Referral, type Ward } from '@shared/types';
+import { WARDS, type Ambulance, type Hospital, type Referral, type Ward } from '@shared/types';
 import { api } from '../lib/api';
 import { cx, isActive } from '../lib/format';
 import { usePoll } from '../lib/hooks';
@@ -10,6 +10,8 @@ import { ReferralTable } from './Refer';
 export function Control() {
   const district = usePoll(() => api.hospitals(), 4000, [], (m) => m.t === 'hospital');
   const refs = usePoll(() => api.referrals(), 3000, [], (m) => m.t === 'referral');
+  const amb = usePoll(() => api.ambulances(), 5000, [], (m) => m.t === 'ambulance');
+  const ambulances = amb.data?.ambulances ?? [];
   const [focusWard, setFocusWard] = useState<Ward>('PICU');
   const hospitals = district.data?.hospitals ?? [];
   const referrals = refs.data?.referrals ?? [];
@@ -38,7 +40,10 @@ export function Control() {
           );
         })}
         <Metric label="Beds held for transfers"><span className="text-held">{WARDS.reduce((s, w) => s + sum(w, 'held'), 0)}</span></Metric>
-        <Metric label="Transfers in flight">{active.length}</Metric>
+        <Metric label="Ambulances free">
+          {ambulances.filter((a) => a.status === 'free').length}
+          <span className="text-ink-3 text-base">/{ambulances.length}</span>
+        </Metric>
         <Metric label="Offers waiting" warn={offers > 0}>{offers}</Metric>
       </div>
 
@@ -78,7 +83,7 @@ export function Control() {
             </span>
           }
         >
-          <DistrictPlot hospitals={hospitals} referrals={active} ward={focusWard} />
+          <DistrictPlot hospitals={hospitals} referrals={active} ward={focusWard} ambulances={ambulances} />
         </Section>
 
         <Section title="Capacity by hospital" aside={<BedLegend />}>
@@ -106,7 +111,7 @@ function Metric({ label, children, warn }: { label: string; children: React.Reac
  * Schematic plot of the district from lat/lng (not a road map). Each hospital is a square sized by
  * its beds in the chosen ward; lines are live transfers (dashed saffron = offered, solid = accepted).
  */
-function DistrictPlot({ hospitals, referrals, ward }: { hospitals: Hospital[]; referrals: Referral[]; ward: Ward }) {
+function DistrictPlot({ hospitals, referrals, ward, ambulances }: { hospitals: Hospital[]; referrals: Referral[]; ward: Ward; ambulances: Ambulance[] }) {
   if (!hospitals.length) return <div className="aspect-[4/3] bg-sheet" />;
   const W = 640;
   const H = 440;
@@ -161,10 +166,24 @@ function DistrictPlot({ hospitals, referrals, ward }: { hospitals: Hospital[]; r
             </g>
           );
         })}
+        {/* ambulances last, so they sit on top of hospitals */}
+        {ambulances.map((a) => {
+          const busy = a.status !== 'free';
+          const ax = x(Math.min(maxLng, Math.max(minLng, a.lng)));
+          const ay = y(Math.min(maxLat, Math.max(minLat, a.lat)));
+          return (
+            <g key={a.id} transform={`translate(${ax} ${ay})`}>
+              <title>{`Ambulance ${a.id} (${a.unitType}) · ${busy ? a.status.replace('_', ' ') : 'free'}`}</title>
+              <rect x={-5} y={-5} width={10} height={10} transform="rotate(45)"
+                fill={busy ? 'var(--action)' : 'var(--sheet)'} stroke={busy ? 'var(--action)' : 'var(--ink-3)'} strokeWidth={1.5} />
+              {busy && <text x={9} y={4} fontFamily="IBM Plex Mono" fontSize={10} fill="var(--action)">{a.id}</text>}
+            </g>
+          );
+        })}
       </svg>
       <figcaption className="mt-2 text-xs text-ink-3">
         Schematic from GPS positions, not a road map. Square size = {ward} beds; fill = share free; red = full.
-        Dashed saffron = bed offered, solid = transfer accepted.
+        Dashed saffron = bed offered, solid = transfer accepted. ◆ = ambulance (filled = on a job).
       </figcaption>
     </figure>
   );

@@ -82,3 +82,27 @@ describe('rankHospitals', () => {
     expect(p2.weights.eta).toBe(0.35);
   });
 });
+
+import { rankUnits } from '../src/lib/ambulances';
+import type { Ambulance } from '../src/shared/types';
+
+describe('rankUnits (ambulance choice)', () => {
+  const unit = (id: string, lat: number, unitType: 'ALS' | 'BLS'): Ambulance =>
+    ({ id, lat, lng: 77.15, unitType, status: 'free', crew: '', baseHospitalId: 'A', updatedAt: '' });
+  const pickup = { lat: 28.7, lng: 77.15 };
+
+  it('sends the nearest unit for non-critical patients', () => {
+    const r = rankUnits([unit('FAR', 28.75, 'ALS'), unit('NEAR', 28.705, 'BLS')], pickup, 'P2');
+    expect(r[0].id).toBe('NEAR');
+  });
+
+  it('prefers an ALS unit for P1 when it is only slightly further', () => {
+    const r = rankUnits([unit('BLS1', 28.702, 'BLS'), unit('ALS1', 28.72, 'ALS')], pickup, 'P1');
+    expect(r[0].id).toBe('ALS1'); // ~2.2 km vs ~0.2 km: within the 3 km allowance
+  });
+
+  it('does not send a far ALS unit for P1 when a BLS is much closer', () => {
+    const r = rankUnits([unit('BLS1', 28.702, 'BLS'), unit('ALS1', 28.8, 'ALS')], pickup, 'P1');
+    expect(r[0].id).toBe('BLS1'); // ~11 km away: too far
+  });
+});

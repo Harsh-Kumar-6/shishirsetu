@@ -1,4 +1,5 @@
 import type {
+  Ambulance,
   Capacity,
   Hold,
   Hospital,
@@ -47,6 +48,20 @@ export interface ReferralDetail {
 }
 
 
+export interface Place {
+  id: string;
+  name: string;
+  lat: number;
+  lng: number;
+}
+
+export interface CrewJob {
+  ambulance: Ambulance;
+  referral: Referral | null;
+  from?: Place;
+  to?: Place | null;
+}
+
 export const api = {
   hospitals: () => call<{ hospitals: Hospital[]; at: string }>('GET', '/hospitals'),
   hospital: (id: string) => call<{ hospital: Hospital }>('GET', `/hospitals/${id}`),
@@ -71,4 +86,8 @@ export const api = {
   skip: (id: string) => call<ReferralDetail>('POST', `/referrals/${id}/skip`),
   cancel: (id: string) => call<ReferralDetail>('POST', `/referrals/${id}/cancel`),
   handover: (id: string) => call<ReferralDetail>('POST', `/referrals/${id}/handover`),
+  ambulances: () => call<{ ambulances: Ambulance[] }>('GET', '/ambulances'),
+  crewMe: () => call<CrewJob>('GET', '/crew/me'),
+  crewStatus: (to: 'PICKED_UP' | 'IN_TRANSIT' | 'ARRIVED') => call<{ referral: Referral }>('POST', '/crew/status', { to }),
+  crewLocation: (lat: number, lng: number) => call<{ ok: boolean }>('POST', '/crew/location', { lat, lng }),
 };

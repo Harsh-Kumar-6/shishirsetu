@@ -1,5 +1,6 @@
 // λ allocator: the only code that moves beds between available / held / occupied.
 // The saga places holds automatically; these routes are the humans' answers to it.
+import { freeAmbulance } from '../lib/ambulances';
 import { authorize } from '../lib/authz';
 import { HttpError, parseBody, pathParam, router } from '../lib/http';
 import { consumeHold, placeHold, releaseHold, transitionWithHold } from '../lib/holds';
@@ -80,6 +81,7 @@ export const handler = router({
       }
     }
     await stopSaga(id, `cancelled by ${auth.username}`);
+    if (ref.ambulanceId) await freeAmbulance(ref.ambulanceId, id);
     return getReferralDetail(id);
   },
 
@@ -89,6 +91,7 @@ export const handler = router({
     const ref = await getReferral(id);
     authorize(auth, 'Handover', { referral: ref });
     await consumeHold(id, auth.username);
+    if (ref.ambulanceId) await freeAmbulance(ref.ambulanceId, id); // unit back on the free list
     return getReferralDetail(id);
   },
 });

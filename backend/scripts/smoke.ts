@@ -50,13 +50,35 @@ async function main() {
     (await doctor('POST', `/referrals/${id1}/hold`, { hospitalId: 'E', attempt: 9 })).status === 403);
   const acc = await deskC('POST', `/referrals/${id1}/accept`);
   check('desk C accepts → CONFIRMED', acc.data.referral?.state === 'CONFIRMED', acc.data);
-  await sleep(1500);
   const again = await deskC('POST', `/referrals/${id1}/accept`);
   check('accepting twice is refused (offer closed)', again.status === 409, again.data);
+
+  // ---- 1b. dispatch + crew: saga sends the nearest unit (ALS for P1), crew drives the states
+  d = await waitFor(id1, (r) => r.state === 'DISPATCHED', 'saga dispatches an ambulance after accept');
+  const unitId = d.referral.ambulanceId;
+  check(`unit ${unitId} assigned with road ETAs (${d.referral.etaSource})`, !!unitId && !!d.referral.etaArrivalAt && !!d.referral.etaPickupAt, d.referral);
+  const units = (await control('GET', '/ambulances')).data.ambulances;
+  const unit = units.find((u: any) => u.id === unitId);
+  check('P1 gets an ALS unit, now marked to_pickup', unit?.unitType === 'ALS' && unit?.status === 'to_pickup' && unit?.refId === id1, unit);
+  const crew = await as(`crew.${unitId}`);
+  const otherCrew = await as(unitId === '01' ? 'crew.02' : 'crew.01');
+  const me = await crew('GET', '/crew/me');
+  check('crew sees the job: patient, pickup A, destination C', me.data.referral?.id === id1 && me.data.from?.id === 'A' && me.data.to?.id === 'C', me.data);
+  check('another crew has no access to this transfer', (await otherCrew('GET', '/crew/me')).data.referral?.id !== id1);
+  check('crew cannot skip straight to ARRIVED', (await crew('POST', '/crew/status', { to: 'ARRIVED' })).status === 409);
+  const pu = await crew('POST', '/crew/status', { to: 'PICKED_UP' });
+  check('crew: PICKED_UP', pu.data.referral?.state === 'PICKED_UP', pu.data);
+  const loc = await crew('POST', '/crew/location', { lat: 28.698, lng: 77.13 });
+  check('GPS update accepted', loc.status === 200, loc.data);
+  check('crew: IN_TRANSIT', (await crew('POST', '/crew/status', { to: 'IN_TRANSIT' })).data.referral?.state === 'IN_TRANSIT');
+  check('crew: ARRIVED', (await crew('POST', '/crew/status', { to: 'ARRIVED' })).data.referral?.state === 'ARRIVED');
+
   const ho = await deskC('POST', `/referrals/${id1}/handover`);
   check('handover → HANDED_OVER, bed occupied', ho.data.referral?.state === 'HANDED_OVER', ho.data);
   const picuAfter = await cap('C', 'PICU');
   check('C PICU: held back to before, occupied +1', picuAfter.held === picuBefore.held && picuAfter.occupied === picuBefore.occupied + 1, { picuBefore, picuAfter });
+  const freed = (await control('GET', '/ambulances')).data.ambulances.find((u: any) => u.id === unitId);
+  check('after handover the unit is free again', freed?.status === 'free' && !freed?.refId, freed);
 
   // ---- 2. decline cascade: first hospital declines, saga offers the next one, never the decliner again
   const r2 = await refer({ needs: { ward: 'ICU', equipment: [] }, preferredHospitalId: 'D' });
