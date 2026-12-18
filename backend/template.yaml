@@ -1,0 +1,193 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: ShishirSetu - district hospital coordination for the winter respiratory surge
+
+# Portable: no account IDs, ARNs or URLs are hard-coded. Deploy the same template to any
+# account with `sam deploy --config-env <name>`, then run `npm run seed`.
+
+Parameters:
+  District:
+    Type: String
+    Default: north
+    Description: District id used to partition the shared board
+
+Globals:
+  Function:
+    Runtime: nodejs22.x
+    Architectures: [arm64]
+    MemorySize: 512
+    Timeout: 15
+    Environment:
+      Variables:
+        TABLE_NAME: !Ref Table
+        DISTRICT: !Ref District
+        NODE_OPTIONS: --enable-source-maps
+
+Resources:
+  # ---------- state
+  Table:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: PK, AttributeType: S }
+        - { AttributeName: SK, AttributeType: S }
+        - { AttributeName: GSI1PK, AttributeType: S }
+        - { AttributeName: GSI1SK, AttributeType: S }
+        - { AttributeName: GSI2PK, AttributeType: S }
+        - { AttributeName: GSI2SK, AttributeType: S }
+      KeySchema:
+        - { AttributeName: PK, KeyType: HASH }
+        - { AttributeName: SK, KeyType: RANGE }
+      GlobalSecondaryIndexes:
+        - IndexName: GSI1
+          KeySchema:
+            - { AttributeName: GSI1PK, KeyType: HASH }
+            - { AttributeName: GSI1SK, KeyType: RANGE }
+          Projection: { ProjectionType: ALL }
+        - IndexName: GSI2
+          KeySchema:
+            - { AttributeName: GSI2PK, KeyType: HASH }
+            - { AttributeName: GSI2SK, KeyType: RANGE }
+          Projection: { ProjectionType: ALL }
+      StreamSpecification:
+        StreamViewType: NEW_AND_OLD_IMAGES # feeds EventBridge Pipes (Saturday)
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+
+  # ---------- auth
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub ${AWS::StackName}-users
+      AdminCreateUserConfig:
+        AllowAdminCreateUserOnly: true
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 8
+          RequireLowercase: true
+          RequireNumbers: true
+          RequireSymbols: false
+          RequireUppercase: true
+      Schema:
+        - Name: hospitalId
+          AttributeDataType: String
+          Mutable: true
+          StringAttributeConstraints: { MinLength: '1', MaxLength: '10' }
+
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref UserPool
+      ClientName: web
+      GenerateSecret: false
+      ExplicitAuthFlows:
+        - ALLOW_USER_SRP_AUTH
+        - ALLOW_USER_PASSWORD_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+      PreventUserExistenceErrors: ENABLED
+      IdTokenValidity: 12
+      AccessTokenValidity: 12
+      TokenValidityUnits: { IdToken: hours, AccessToken: hours }
+
+  DoctorGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties: { UserPoolId: !Ref UserPool, GroupName: Doctor, Description: Referring doctor }
+  HospitalDeskGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties: { UserPoolId: !Ref UserPool, GroupName: HospitalDesk, Description: Receiving hospital desk }
+  CrewGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties: { UserPoolId: !Ref UserPool, GroupName: Crew, Description: Ambulance crew }
+  ControlRoomGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties: { UserPoolId: !Ref UserPool, GroupName: ControlRoom, Description: District control room }
+
+  # ---------- API (HTTP API: cheaper than REST, built-in JWT authorizer)
+  Api:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      Auth:
+        DefaultAuthorizer: Cognito
+        Authorizers:
+          Cognito:
+            IdentitySource: $request.header.Authorization
+            JwtConfiguration:
+              issuer: !Sub https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}
+              audience: [!Ref UserPoolClient]
+      CorsConfiguration:
+        AllowOrigins: ['*']
+        AllowHeaders: [authorization, content-type]
+        AllowMethods: [GET, POST, OPTIONS]
+        MaxAge: 600
+
+  # ---------- compute
+  HospitalsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: hospitals.handler
+      CodeUri: .
+      Policies: [{ DynamoDBCrudPolicy: { TableName: !Ref Table } }]
+      Events:
+        List: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: GET, Path: /hospitals } }
+        Get: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: GET, Path: '/hospitals/{id}' } }
+        Capacity: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: '/hospitals/{id}/capacity' } }
+        Resources: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: '/hospitals/{id}/resources' } }
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties: { Minify: true, Target: es2022, Sourcemap: true, EntryPoints: [src/handlers/hospitals.ts] }
+
+  MatcherFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: matcher.handler
+      CodeUri: .
+      Policies: [{ DynamoDBReadPolicy: { TableName: !Ref Table } }]
+      Events:
+        Match: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: /match } }
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties: { Minify: true, Target: es2022, Sourcemap: true, EntryPoints: [src/handlers/matcher.ts] }
+
+  ReferralsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: referrals.handler
+      CodeUri: .
+      Policies: [{ DynamoDBCrudPolicy: { TableName: !Ref Table } }]
+      Events:
+        Create: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: /referrals } }
+        List: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: GET, Path: /referrals } }
+        Get: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: GET, Path: '/referrals/{id}' } }
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties: { Minify: true, Target: es2022, Sourcemap: true, EntryPoints: [src/handlers/referrals.ts] }
+
+  AllocatorFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: allocator.handler
+      CodeUri: .
+      Policies: [{ DynamoDBCrudPolicy: { TableName: !Ref Table } }]
+      Events:
+        Hold: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: '/referrals/{id}/hold' } }
+        Accept: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: '/referrals/{id}/accept' } }
+        Decline: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: '/referrals/{id}/decline' } }
+        Release: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: '/referrals/{id}/release' } }
+        Handover: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: '/referrals/{id}/handover' } }
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties: { Minify: true, Target: es2022, Sourcemap: true, EntryPoints: [src/handlers/allocator.ts] }
+
+Outputs:
+  ApiUrl:
+    Value: !Sub https://${Api}.execute-api.${AWS::Region}.amazonaws.com
+  UserPoolId:
+    Value: !Ref UserPool
+  UserPoolClientId:
+    Value: !Ref UserPoolClient
+  TableName:
+    Value: !Ref Table
+  Region:
+    Value: !Ref AWS::Region

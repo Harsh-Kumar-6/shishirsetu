@@ -1,0 +1,402 @@
+// Referring doctor (and hospital desk / control room): describe the patient, see ranked beds with
+// reasons, hold one, and follow the transfer. Losing a race falls through to the next hospital.
+import { useMemo, useState, type FormEvent } from 'react';
+import { PRIORITIES, WARDS, type Candidate, type MatchResult, type ScoreParts, type Needs, type Priority, type Referral, type Ward } from '@shared/types';
+import type { User } from '../lib/auth';
+import { api } from '../lib/api';
+import { DEPARTMENTS, EQUIPMENT, STATE_LABEL, WARD_NAMES, ago, cx, hhmm, isActive } from '../lib/format';
+import { useAction, useNow, usePoll } from '../lib/hooks';
+import { Btn, Countdown, Empty, ErrorLine, PriorityTag, Section, StateTrack } from '../components/ui';
+
+const PRIORITY_HELP: Record<Priority, string> = {
+  P1: 'Critical · minutes matter',
+  P2: 'Urgent · within the hour',
+  P3: 'Semi-urgent',
+  P4: 'Routine transfer',
+};
+
+const PARTS: { key: keyof ScoreParts; label: string }[] = [
+  { key: 'eta', label: 'Road ETA' },
+  { key: 'spare', label: 'Spare beds' },
+  { key: 'specialist', label: 'Specialist' },
+  { key: 'load6h', label: 'Load in 6 h' },
+  { key: 'acceptFast', label: 'Answers fast' },
+  { key: 'o2', label: 'O₂ reserve' },
+];
+
+const DEFAULT_WEIGHTS: ScoreParts = { eta: 0.35, spare: 0.2, specialist: 0.15, load6h: 0.15, acceptFast: 0.1, o2: 0.05 };
+
+interface Form {
+  label: string;
+  age: string;
+  sex: '' | 'M' | 'F' | 'O';
+  spo2: string;
+  rr: string;
+  notes: string;
+  ward: Ward;
+  equipment: string[];
+  department: string;
+  priority: Priority;
+  from: string;
+}
+
+const BLANK: Form = { label: '', age: '', sex: '', spo2: '', rr: '', notes: '', ward: 'ICU', equipment: [], department: '', priority: 'P2', from: '' };
+
+export function Refer({ user }: { user: User }) {
+  const isControl = user.roles.includes('ControlRoom');
+  const [f, setF] = useState<Form>(BLANK);
+  const [match, setMatch] = useState<MatchResult | null>(null);
+  const [current, setCurrent] = useState<Referral | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const act = useAction();
+
+  const district = usePoll(() => api.hospitals(), 15000);
+  const names = useMemo(
+    () => Object.fromEntries((district.data?.hospitals ?? []).map((h) => [h.id, h.name])),
+    [district.data],
+  );
+  const mine = usePoll(() => api.referrals(), 4000);
+  const detail = usePoll(() => (current ? api.referral(current.id) : Promise.resolve(null)), 2000, [current?.id]);
+  const live = detail.data?.referral ?? current;
+  const fromId = isControl ? f.from : user.hospitalId ?? '';
+
+  const needs: Needs = { ward: f.ward, equipment: f.equipment, department: f.department || undefined };
+  const set = <K extends keyof Form>(k: K, v: Form[K]) => setF((p) => ({ ...p, [k]: v }));
+
+  function findBeds(e?: FormEvent) {
+    e?.preventDefault();
+    setNotice(null);
+    act.run('match', async () => {
+      if (!fromId) throw new Error('Choose the hospital the patient is at');
+      setMatch(await api.match(needs, f.priority, fromId));
+    });
+  }
+
+  function hold(first: Candidate) {
+    act.run('hold', async () => {
+      if (!f.label.trim()) throw new Error('Describe the patient first (e.g. “Child, 4 y, wheeze”)');
+      let ref = live;
+      if (!ref) {
+        const num = (s: string) => (s.trim() === '' ? undefined : Number(s));
+        ref = (
+          await api.createReferral({
+            priority: f.priority,
+            needs,
+            fromHospitalId: isControl ? fromId : undefined,
+            patient: {
+              label: f.label.trim(),
+              ageYears: num(f.age),
+              sex: f.sex || undefined,
+              spo2: num(f.spo2),
+              rr: num(f.rr),
+              notes: f.notes.trim() || undefined,
+            },
+          })
+        ).referral;
+        setCurrent(ref);
+      }
+      let attempt = ref.holdAttempt + 1;
+      let target = first;
+      for (let tries = 0; tries < 4; tries++) {
+        const r = await api.hold(ref.id, target.hospitalId, attempt);
+        if (r.won) {
+          await Promise.all([detail.refresh(), mine.refresh()]);
+          return;
+        }
+        // Lost the race: another referral took that bed a moment ago. Re-rank and take the next one.
+        const fresh = await api.match(needs, f.priority, fromId);
+        setMatch(fresh);
+        const next = fresh.candidates.find((c) => c.hospitalId !== target.hospitalId);
+        if (!next) {
+          setNotice(`The last bed at ${target.name} went to another referral, and no other hospital has a free ${f.ward} bed. Escalate to the control room.`);
+          return;
+        }
+        setNotice(`The bed at ${target.name} went to another referral a moment ago. Holding ${next.name} instead.`);
+        target = next;
+        attempt++;
+      }
+    });
+  }
+
+  function cancelOffer() {
+    if (!live) return;
+    act.run('release', async () => {
+      await api.release(live.id, 'withdrawn by referring hospital');
+      await Promise.all([detail.refresh(), mine.refresh()]);
+      setMatch(await api.match(live.needs, live.priority, live.fromHospitalId));
+    });
+  }
+
+  function startNew() {
+    setF(BLANK);
+    setMatch(null);
+    setCurrent(null);
+    setNotice(null);
+    act.setError(null);
+  }
+
+  function open(r: Referral) {
+    setCurrent(r);
+    setMatch(null);
+    setNotice(null);
+    setF((p) => ({ ...p, ward: r.needs.ward, equipment: r.needs.equipment, department: r.needs.department ?? '', priority: r.priority, label: r.patient.label, from: r.fromHospitalId }));
+  }
+
+  const canHold = !live || live.state === 'MATCHING';
+  const lockedForm = !!live;
+
+  return (
+    <div className="space-y-12">
+      <div className="grid gap-10 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]">
+        {/* ---------- patient + needs */}
+        <Section title={live ? `Referral ${live.id}` : 'New referral'} aside={live && <Btn variant="quiet" onClick={startNew}>Start a new referral</Btn>}>
+          <form onSubmit={findBeds} className="space-y-6">
+            <fieldset disabled={lockedForm} className="space-y-6 disabled:opacity-70">
+              {isControl && (
+                <label className="block">
+                  <span className="label mb-1 block">Patient is at</span>
+                  <select className="w-full" value={f.from} onChange={(e) => set('from', e.target.value)} required>
+                    <option value="">Choose hospital…</option>
+                    {(district.data?.hospitals ?? []).map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
+                  </select>
+                </label>
+              )}
+              <div>
+                <span className="label mb-1 block">Patient</span>
+                <input className="w-full" placeholder="e.g. Child, 4 y, severe wheeze" value={f.label} onChange={(e) => set('label', e.target.value)} />
+                <div className="mt-2 grid grid-cols-4 gap-2">
+                  <Field label="Age" suffix="y" value={f.age} onChange={(v) => set('age', v)} />
+                  <Field label="SpO₂" suffix="%" value={f.spo2} onChange={(v) => set('spo2', v)} warn={f.spo2 !== '' && Number(f.spo2) < 90} />
+                  <Field label="Resp. rate" suffix="/min" value={f.rr} onChange={(v) => set('rr', v)} warn={f.rr !== '' && Number(f.rr) > 40} />
+                  <label>
+                    <span className="label mb-1 block">Sex</span>
+                    <select className="w-full" value={f.sex} onChange={(e) => set('sex', e.target.value as Form['sex'])}>
+                      <option value="">–</option><option value="F">F</option><option value="M">M</option><option value="O">Other</option>
+                    </select>
+                  </label>
+                </div>
+                <textarea className="mt-2 w-full" rows={2} placeholder="Clinical notes: chest indrawing, on 6 L O₂…" value={f.notes} onChange={(e) => set('notes', e.target.value)} />
+              </div>
+
+              <div>
+                <span className="label mb-1 block">Needs a bed in</span>
+                <Segmented options={WARDS.map((w) => ({ value: w, label: w, title: WARD_NAMES[w] }))} value={f.ward} onChange={(v) => set('ward', v as Ward)} />
+                <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-2 text-[13px]">
+                  {Object.entries(EQUIPMENT).map(([code, name]) => (
+                    <label key={code} className="flex cursor-pointer items-center gap-2">
+                      <input type="checkbox" className="accent-[var(--ink)]" checked={f.equipment.includes(code)}
+                        onChange={(e) => set('equipment', e.target.checked ? [...f.equipment, code] : f.equipment.filter((x) => x !== code))} />
+                      {name}
+                    </label>
+                  ))}
+                  <select className="ml-auto" value={f.department} onChange={(e) => set('department', e.target.value)} aria-label="Specialist needed">
+                    <option value="">No specialist needed</option>
+                    {Object.entries(DEPARTMENTS).map(([code, name]) => <option key={code} value={code}>{name} on duty</option>)}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <span className="label mb-1 block">Priority</span>
+                <Segmented options={PRIORITIES.map((p) => ({ value: p, label: p, title: PRIORITY_HELP[p] }))} value={f.priority} onChange={(v) => set('priority', v as Priority)} danger="P1" />
+                <p className="mt-1 text-xs text-ink-3">{PRIORITY_HELP[f.priority]}</p>
+              </div>
+            </fieldset>
+            {(!live || live.state === 'MATCHING') && (
+              <Btn type="submit" busy={act.busy === 'match'}>{match ? 'Refresh beds' : 'Find beds'}</Btn>
+            )}
+          </form>
+        </Section>
+
+        {/* ---------- beds + tracking */}
+        <div className="space-y-10">
+          <ErrorLine>{act.error}</ErrorLine>
+          {notice && <p className="border-l-2 border-held bg-held/10 px-3 py-2 text-[13px]">{notice}</p>}
+
+          {live && live.state !== 'MATCHING' && (
+            <Section title="Transfer" aside={<span className="num">{live.id}</span>}>
+              <div className="flex items-start justify-between gap-6">
+                <div className="min-w-0 flex-1">
+                  <p className="text-[15px]">
+                    <PriorityTag p={live.priority} /> <span className="ml-1 font-semibold">{live.patient.label}</span>
+                  </p>
+                  <p className="mt-1 text-[13px] text-ink-2">
+                    {names[live.fromHospitalId] ?? live.fromHospitalId} → <b>{live.toHospitalId ? names[live.toHospitalId] ?? live.toHospitalId : '—'}</b>
+                  </p>
+                </div>
+                {live.state === 'SOFT_HOLD' && detail.data?.hold && <Countdown until={detail.data.hold.expiresAt} />}
+              </div>
+              <div className="mt-5"><StateTrack state={live.state} /></div>
+              {live.state === 'SOFT_HOLD' && (
+                <div className="mt-5 flex items-center gap-4">
+                  <p className="text-[13px] text-ink-2">Bed held. Waiting for {names[live.toHospitalId ?? ''] ?? 'the hospital'} to accept.</p>
+                  <Btn variant="danger" busy={act.busy === 'release'} onClick={cancelOffer}>Withdraw offer</Btn>
+                </div>
+              )}
+              {detail.data && <EventLog events={detail.data.events} />}
+            </Section>
+          )}
+
+          {canHold && (
+            <Section title="Where can this patient go" aside={match && `${match.candidates.length} eligible · ${match.rejected.length} ruled out`}>
+              {live?.state === 'MATCHING' && live.holdAttempt > 0 && (
+                <p className="mb-3 border-l-2 border-held px-3 py-1 text-[13px]">
+                  The last offer was declined or withdrawn; the bed went back. Choose another hospital.
+                </p>
+              )}
+              {!match ? (
+                <Empty>Fill in what the patient needs and press <b>Find beds</b>. Hospitals are filtered on free beds, on-duty specialists, working equipment and oxygen, then ranked.</Empty>
+              ) : match.candidates.length === 0 ? (
+                <Empty>No hospital in the district can take this patient right now. Escalate to the control room.</Empty>
+              ) : (
+                <>
+                  <ScoreKey w={match.weights ?? DEFAULT_WEIGHTS} priority={f.priority} />
+                  <ol className="divide-y divide-rule border-y border-rule">
+                    {match.candidates.map((c, i) => (
+                      <li key={c.hospitalId} className="grid grid-cols-[2rem_minmax(0,1fr)_auto] items-center gap-4 py-4">
+                        <span className="num text-2xl font-semibold text-ink-3">{i + 1}</span>
+                        <div className="min-w-0">
+                          <div className="flex items-baseline gap-3">
+                            <span className="font-semibold">{c.name}</span>
+                            <span className="num text-[13px] text-ink-2">{c.score.toFixed(2)}</span>
+                          </div>
+                          <p className="text-[13px] text-ink-2">{c.why}</p>
+                          <ScoreBar c={c} w={match.weights ?? DEFAULT_WEIGHTS} />
+                        </div>
+                        <Btn variant={i === 0 ? 'primary' : 'ghost'} busy={act.busy === 'hold'} disabled={!!act.busy} onClick={() => hold(c)}>
+                          Hold bed &amp; offer
+                        </Btn>
+                      </li>
+                    ))}
+                  </ol>
+                  {match.rejected.length > 0 && (
+                    <div className="mt-4">
+                      <p className="label mb-1">Ruled out</p>
+                      <ul className="text-[13px] text-ink-3">
+                        {match.rejected.map((r) => (
+                          <li key={r.hospitalId}><span className="text-ink-2 line-through decoration-ink-3">{r.name}</span> — {r.reason}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </>
+              )}
+            </Section>
+          )}
+        </div>
+      </div>
+
+      <Section title={isControl ? 'All referrals' : 'Referrals from and to this hospital'}>
+        <ReferralTable rows={mine.data?.referrals ?? []} names={names} onOpen={open} selected={live?.id} />
+      </Section>
+    </div>
+  );
+}
+
+function Field({ label, suffix, value, onChange, warn }: { label: string; suffix: string; value: string; onChange: (v: string) => void; warn?: boolean }) {
+  return (
+    <label>
+      <span className="label mb-1 block">{label}</span>
+      <span className="relative block">
+        <input className={cx('num w-full pr-9', warn && '!border-crit text-crit')} inputMode="decimal" value={value}
+          onChange={(e) => onChange(e.target.value.replace(/[^\d.]/g, ''))} />
+        <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-xs text-ink-3">{suffix}</span>
+      </span>
+    </label>
+  );
+}
+
+function Segmented({ options, value, onChange, danger }: { options: { value: string; label: string; title?: string }[]; value: string; onChange: (v: string) => void; danger?: string }) {
+  return (
+    <div className="inline-flex" role="radiogroup">
+      {options.map((o, i) => {
+        const on = o.value === value;
+        return (
+          <button key={o.value} type="button" role="radio" aria-checked={on} title={o.title} onClick={() => onChange(o.value)}
+            className={cx(
+              'num h-8 min-w-12 px-3 text-[13px] font-semibold',
+              i > 0 && '-ml-px',
+              on ? (o.value === danger ? 'relative bg-crit text-white' : 'relative bg-ink text-on-ink') : 'shadow-[inset_0_0_0_1px_var(--rule)] hover:text-ink text-ink-2',
+            )}>
+            {o.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+const SEG = ['bg-ink', 'bg-ink-2', 'bg-ink-3', 'bg-occ', 'bg-rule', 'bg-ink-2'];
+
+/** Score as a stacked ruler: each segment is weight × part, so the full width (1.00) is a perfect hospital. */
+function ScoreBar({ c, w }: { c: Candidate; w: ScoreParts }) {
+  return (
+    <div className="mt-2 flex h-[5px] w-full max-w-xs bg-sheet shadow-[inset_0_0_0_1px_var(--rule)]">
+      {PARTS.map((p, i) => (
+        <span key={p.key} className={SEG[i]} style={{ width: `${w[p.key] * c.parts[p.key] * 100}%` }} title={`${p.label}: ${Math.round(c.parts[p.key] * 100)}% × weight ${w[p.key]}`} />
+      ))}
+    </div>
+  );
+}
+
+function ScoreKey({ w, priority }: { w: ScoreParts; priority: Priority }) {
+  return (
+    <div className="mb-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-ink-3">
+      {PARTS.map((p, i) => (
+        <span key={p.key} className="flex items-center gap-1"><span className={cx('h-[5px] w-3', SEG[i])} />{p.label} {Math.round(w[p.key] * 100)}%</span>
+      ))}
+      {priority === 'P1' && <span className="font-semibold text-crit">P1: travel time weighted up</span>}
+    </div>
+  );
+}
+
+function EventLog({ events }: { events: { at: string; from: string | null; to: string; by: string; detail?: string }[] }) {
+  return (
+    <div className="mt-6">
+      <p className="label mb-1">Log · every change is recorded, nothing is overwritten</p>
+      <table className="w-full text-[12px]">
+        <tbody>
+          {events.map((e, i) => (
+            <tr key={i} className="border-t border-rule align-top">
+              <td className="num w-16 py-1.5 text-ink-3">{hhmm(e.at)}</td>
+              <td className="num w-40 py-1.5">{e.from ? `${STATE_LABEL[e.from as keyof typeof STATE_LABEL]} → ` : ''}{STATE_LABEL[e.to as keyof typeof STATE_LABEL]}</td>
+              <td className="py-1.5 text-ink-2">{e.detail}</td>
+              <td className="num py-1.5 text-right text-ink-3">{e.by}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+export function ReferralTable({ rows, names, onOpen, selected }: { rows: Referral[]; names: Record<string, string>; onOpen?: (r: Referral) => void; selected?: string }) {
+  const now = useNow(5000);
+  if (!rows.length) return <Empty>No referrals yet.</Empty>;
+  const sorted = [...rows].sort((a, b) => Number(isActive(b.state)) - Number(isActive(a.state)) || b.updatedAt.localeCompare(a.updatedAt));
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full min-w-[640px] text-[13px]">
+        <thead>
+          <tr className="text-left">
+            {['', 'ID', 'Patient', 'From', 'To', 'Status', 'Updated'].map((h) => <th key={h} className="label pb-2 font-semibold">{h}</th>)}
+          </tr>
+        </thead>
+        <tbody>
+          {sorted.map((r) => (
+            <tr key={r.id} onClick={() => onOpen?.(r)}
+              className={cx('border-t border-rule', onOpen && 'cursor-pointer hover:bg-sheet', selected === r.id && 'bg-sheet', !isActive(r.state) && 'text-ink-3')}>
+              <td className="py-2 pr-2"><PriorityTag p={r.priority} /></td>
+              <td className="num py-2 pr-3">{r.id}</td>
+              <td className="py-2 pr-3">{r.patient.label}</td>
+              <td className="py-2 pr-3">{names[r.fromHospitalId] ?? r.fromHospitalId}</td>
+              <td className="py-2 pr-3">{r.toHospitalId ? names[r.toHospitalId] ?? r.toHospitalId : '—'}</td>
+              <td className={cx('py-2 pr-3 font-semibold', r.state === 'SOFT_HOLD' && 'text-held', r.state === 'HANDED_OVER' && 'text-free')}>{STATE_LABEL[r.state]}</td>
+              <td className="num py-2 text-ink-3">{ago(r.updatedAt, now)} ago</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}

@@ -1,0 +1,200 @@
+// District control room: the whole district on one screen. Night-shift theme by default.
+import { useMemo, useState } from 'react';
+import { WARDS, type Hospital, type Referral, type Ward } from '@shared/types';
+import { api } from '../lib/api';
+import { cx, isActive } from '../lib/format';
+import { usePoll } from '../lib/hooks';
+import { BedLegend, ErrorLine, Section } from '../components/ui';
+import { ReferralTable } from './Refer';
+
+export function Control() {
+  const district = usePoll(() => api.hospitals(), 4000);
+  const refs = usePoll(() => api.referrals(), 3000);
+  const [focusWard, setFocusWard] = useState<Ward>('PICU');
+  const hospitals = district.data?.hospitals ?? [];
+  const referrals = refs.data?.referrals ?? [];
+  const names = useMemo(() => Object.fromEntries(hospitals.map((h) => [h.id, h.name])), [hospitals]);
+  const active = referrals.filter((r) => isActive(r.state));
+
+  if (district.error && !hospitals.length) return <ErrorLine>{district.error.message}</ErrorLine>;
+
+  const sum = (w: Ward, k: 'total' | 'available' | 'held') => hospitals.reduce((s, h) => s + (h.capacity[w]?.[k] ?? 0), 0);
+  const offers = active.filter((r) => r.state === 'SOFT_HOLD').length;
+  const lowO2 = hospitals.filter((h) => h.o2Hours < 6);
+
+  return (
+    <div className="space-y-10">
+      {/* departure-board strip */}
+      <div className="grid grid-cols-2 border-y border-rule sm:grid-cols-3 lg:grid-cols-6">
+        {(['ICU', 'PICU', 'HDU'] as Ward[]).map((w) => {
+          const free = sum(w, 'available');
+          const total = sum(w, 'total');
+          return (
+            <Metric key={w} label={`${w} free`} warn={free <= 2}>
+              <span className={free <= 2 ? 'text-crit' : ''}>{free}</span>
+              <span className="text-ink-3 text-base">/{total}</span>
+            </Metric>
+          );
+        })}
+        <Metric label="Beds held for transfers"><span className="text-held">{WARDS.reduce((s, w) => s + sum(w, 'held'), 0)}</span></Metric>
+        <Metric label="Transfers in flight">{active.length}</Metric>
+        <Metric label="Offers waiting" warn={offers > 0}>{offers}</Metric>
+      </div>
+
+      {lowO2.length > 0 && (
+        <p className="border-l-2 border-crit px-3 py-1 text-[13px]">
+          <b className="text-crit">Oxygen low</b> · {lowO2.map((h) => `${h.short} ${h.o2Hours} h`).join(' · ')}
+        </p>
+      )}
+
+      <div className="grid gap-10 xl:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
+        <Section
+          title="District"
+          aside={
+            <span className="inline-flex">
+              {(['ICU', 'PICU', 'HDU'] as Ward[]).map((w) => (
+                <button key={w} onClick={() => setFocusWard(w)}
+                  className={cx('num -ml-px h-6 px-2 text-[11px] font-semibold', focusWard === w ? 'bg-ink text-on-ink' : 'text-ink-3 shadow-[inset_0_0_0_1px_var(--rule)]')}>
+                  {w}
+                </button>
+              ))}
+            </span>
+          }
+        >
+          <DistrictPlot hospitals={hospitals} referrals={active} ward={focusWard} />
+        </Section>
+
+        <Section title="Capacity by hospital" aside={<BedLegend />}>
+          <CapacityMatrix hospitals={hospitals} />
+        </Section>
+      </div>
+
+      <Section title={`Referrals · ${active.length} active`}>
+        <ReferralTable rows={referrals} names={names} />
+      </Section>
+    </div>
+  );
+}
+
+function Metric({ label, children, warn }: { label: string; children: React.ReactNode; warn?: boolean }) {
+  return (
+    <div className="border-rule px-4 py-3 [&:not(:first-child)]:border-l">
+      <div className={cx('label', warn && '!text-crit')}>{label}</div>
+      <div className="num mt-1 text-3xl font-semibold leading-none">{children}</div>
+    </div>
+  );
+}
+
+/**
+ * Schematic plot of the district from lat/lng (not a road map). Each hospital is a square sized by
+ * its beds in the chosen ward; lines are live transfers (dashed saffron = offered, solid = accepted).
+ */
+function DistrictPlot({ hospitals, referrals, ward }: { hospitals: Hospital[]; referrals: Referral[]; ward: Ward }) {
+  if (!hospitals.length) return <div className="aspect-[4/3] bg-sheet" />;
+  const W = 640;
+  const H = 440;
+  const pad = 56;
+  const lats = hospitals.map((h) => h.lat);
+  const lngs = hospitals.map((h) => h.lng);
+  const [minLat, maxLat, minLng, maxLng] = [Math.min(...lats), Math.max(...lats), Math.min(...lngs), Math.max(...lngs)];
+  const x = (lng: number) => pad + ((lng - minLng) / (maxLng - minLng || 1)) * (W - 2 * pad);
+  const y = (lat: number) => H - pad - ((lat - minLat) / (maxLat - minLat || 1)) * (H - 2 * pad);
+  const byId = Object.fromEntries(hospitals.map((h) => [h.id, h]));
+  const grid = Array.from({ length: 9 }, (_, i) => i);
+
+  return (
+    <figure>
+      <svg viewBox={`0 0 ${W} ${H}`} className="w-full bg-sheet" role="img" aria-label={`District plot, ${ward} availability`}>
+        {grid.map((i) => (
+          <g key={i} stroke="var(--rule)" strokeWidth="1">
+            <line x1={(W / 8) * i} y1={0} x2={(W / 8) * i} y2={H} />
+            <line x1={0} y1={(H / 8) * i} x2={W} y2={(H / 8) * i} />
+          </g>
+        ))}
+        {referrals.map((r) => {
+          const a = byId[r.fromHospitalId];
+          const b = r.toHospitalId ? byId[r.toHospitalId] : undefined;
+          if (!a || !b) return null;
+          const offered = r.state === 'SOFT_HOLD';
+          return (
+            <line key={r.id} x1={x(a.lng)} y1={y(a.lat)} x2={x(b.lng)} y2={y(b.lat)}
+              stroke={offered ? 'var(--held)' : r.priority === 'P1' ? 'var(--crit)' : 'var(--ink)'}
+              strokeWidth={2} strokeDasharray={offered ? '6 5' : undefined} />
+          );
+        })}
+        {hospitals.map((h) => {
+          const c = h.capacity[ward];
+          const size = c ? 14 + Math.min(26, Math.sqrt(c.total) * 5) : 10;
+          const full = c && c.available === 0;
+          const cx_ = x(h.lng);
+          const cy_ = y(h.lat);
+          return (
+            <g key={h.id}>
+              <rect x={cx_ - size / 2} y={cy_ - size / 2} width={size} height={size}
+                fill={!c ? 'var(--paper)' : full ? 'var(--crit)' : 'var(--free)'}
+                fillOpacity={!c ? 1 : full ? 0.9 : 0.25 + 0.75 * Math.min(1, c.available / Math.max(1, c.total * 0.5))}
+                stroke={!c ? 'var(--rule)' : full ? 'var(--crit)' : 'var(--free)'} strokeWidth={1.5} />
+              <text x={cx_ + size / 2 + 6} y={cy_ - 2} fontFamily="IBM Plex Sans Condensed" fontWeight={600} fontSize={13} fill="var(--ink)">
+                {h.short}
+              </text>
+              <text x={cx_ + size / 2 + 6} y={cy_ + 13} fontFamily="IBM Plex Mono" fontSize={11} fill={full ? 'var(--crit)' : 'var(--ink-3)'}>
+                {c ? `${c.available}/${c.total} ${ward}` : `no ${ward}`}
+                {c && c.held > 0 ? ` · ${c.held} held` : ''}
+              </text>
+            </g>
+          );
+        })}
+      </svg>
+      <figcaption className="mt-2 text-xs text-ink-3">
+        Schematic from GPS positions, not a road map. Square size = {ward} beds; fill = share free; red = full.
+        Dashed saffron = bed offered, solid = transfer accepted.
+      </figcaption>
+    </figure>
+  );
+}
+
+function CapacityMatrix({ hospitals }: { hospitals: Hospital[] }) {
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full min-w-[560px] text-[13px]">
+        <thead>
+          <tr className="text-left">
+            <th className="label pb-2 font-semibold">Hospital</th>
+            {WARDS.map((w) => <th key={w} className="label pb-2 text-right font-semibold">{w}</th>)}
+            <th className="label pb-2 text-right font-semibold">Vent</th>
+            <th className="label pb-2 text-right font-semibold">O₂</th>
+          </tr>
+        </thead>
+        <tbody>
+          {hospitals.map((h) => (
+            <tr key={h.id} className="border-t border-rule">
+              <td className="py-2 pr-3">
+                <div className="font-semibold">{h.short}</div>
+                <div className="text-xs text-ink-3">{h.name}</div>
+              </td>
+              {WARDS.map((w) => {
+                const c = h.capacity[w];
+                if (!c) return <td key={w} className="num py-2 text-right text-ink-3">·</td>;
+                return (
+                  <td key={w} className="num py-2 pl-2 text-right align-top">
+                    <span className={cx('font-semibold', c.available === 0 ? 'text-crit' : 'text-ink')}>{c.available}</span>
+                    <span className="text-ink-3">/{c.total}</span>
+                    {c.held > 0 && <div className="text-[11px] text-held">{c.held} held</div>}
+                    <div className="ml-auto mt-1 flex h-[3px] w-12 overflow-hidden bg-rule">
+                      <span className="bg-occ" style={{ width: `${(c.occupied / c.total) * 100}%` }} />
+                      <span className="bg-held" style={{ width: `${(c.held / c.total) * 100}%` }} />
+                    </div>
+                  </td>
+                );
+              })}
+              <td className={cx('num py-2 pl-2 text-right', (h.equipment.VENT?.working ?? 0) === 0 && 'text-crit')}>
+                {h.equipment.VENT ? `${h.equipment.VENT.working}/${h.equipment.VENT.total}` : '·'}
+              </td>
+              <td className={cx('num py-2 pl-2 text-right', h.o2Hours < 6 && 'font-semibold text-crit')}>{h.o2Hours} h</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}

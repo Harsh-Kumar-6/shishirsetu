@@ -1,0 +1,19 @@
+version = 0.1
+
+# Your account (profile "default", logged in with `aws login`).
+[default.global.parameters]
+stack_name = "shishirsetu"
+region = "us-east-1"
+
+[default.build.parameters]
+cached = true
+parallel = true
+
+[default.deploy.parameters]
+capabilities = "CAPABILITY_IAM"
+resolve_s3 = true
+confirm_changeset = false
+fail_on_empty_changeset = false
+
+# To deploy somewhere else later, copy the three blocks above as [team.*] and add
+# profile = "<aws profile>", then: sam build && sam deploy --config-env team
