@@ -18,7 +18,8 @@
     "deploy:web": "bash scripts/deploy-web.sh",
     "drive": "tsx scripts/drive.ts",
     "triage-eval": "tsx scripts/triage-eval.ts",
-    "copilot-eval": "tsx scripts/copilot-eval.ts"
+    "copilot-eval": "tsx scripts/copilot-eval.ts",
+    "avp-check": "tsx scripts/avp-check.ts"
   },
   "keywords": [],
   "author": "",
@@ -29,6 +30,7 @@
     "@aws-sdk/client-geo-routes": "^3.1193.0",
     "@aws-sdk/client-sfn": "^3.1193.0",
     "@aws-sdk/client-sns": "^3.1193.0",
+    "@aws-sdk/client-verifiedpermissions": "^3.1193.0",
     "@aws-sdk/lib-dynamodb": "^3.1193.0",
     "@aws-sdk/util-dynamodb": "^3.996.11",
     "zod": "^3.25.76"

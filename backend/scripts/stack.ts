@@ -16,6 +16,7 @@ export interface StackOutputs {
   TableName: string;
   Region: string;
   SagaArn: string;
+  PolicyStoreId: string;
   EventsHttp: string;
   EventsRealtime: string;
 }
@@ -31,5 +32,6 @@ export async function stackOutputs(): Promise<StackOutputs> {
   // lib/ddb.ts reads these at import time, so set them before importing it.
   process.env.TABLE_NAME = outputs.TableName;
   process.env.AWS_REGION = outputs.Region;
+  if (outputs.PolicyStoreId) process.env.POLICY_STORE_ID = outputs.PolicyStoreId;
   return outputs;
 }

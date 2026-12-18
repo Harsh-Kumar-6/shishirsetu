@@ -40,6 +40,7 @@ Globals:
         DISTRICT: !Ref District
         OFFER_SECONDS: !Ref OfferSeconds
         ALERTS_TOPIC: !Ref AlertsTopic
+        POLICY_STORE_ID: !GetAtt PolicyStore.PolicyStoreId
         NODE_OPTIONS: --enable-source-maps
 
 Resources:
@@ -123,6 +124,94 @@ Resources:
     Type: AWS::Cognito::UserPoolGroup
     Properties: { UserPoolId: !Ref UserPool, GroupName: ControlRoom, Description: District control room }
 
+  # ---------- permissions (section 03): Cedar policies in Amazon Verified Permissions
+  PolicyStore:
+    Type: AWS::VerifiedPermissions::PolicyStore
+    Properties:
+      Description: ShishirSetu role rules
+      ValidationSettings: { Mode: STRICT }   # policies must type-check against the schema
+      Schema:
+        CedarJson: '{"ShishirSetu":{"entityTypes":{"Role":{},"User":{"memberOfTypes":["Role"],"shape":{"type":"Record","attributes":{"hospital":{"type":"String","required":false}}}},"Hospital":{"shape":{"type":"Record","attributes":{"code":{"type":"String"}}}},"Referral":{"shape":{"type":"Record","attributes":{"fromHospital":{"type":"String"},"toHospital":{"type":"String","required":false}}}},"District":{}},"actions":{"ReadCapacity":{"appliesTo":{"principalTypes":["User"],"resourceTypes":["District","Hospital"]}},"UpdateCapacity":{"appliesTo":{"principalTypes":["User"],"resourceTypes":["Hospital"]}},"CreateReferral":{"appliesTo":{"principalTypes":["User"],"resourceTypes":["District"]}},"Match":{"appliesTo":{"principalTypes":["User"],"resourceTypes":["District"]}},"ListAllReferrals":{"appliesTo":{"principalTypes":["User"],"resourceTypes":["District"]}},"ReadReferral":{"appliesTo":{"principalTypes":["User"],"resourceTypes":["Referral"]}},"PlaceHold":{"appliesTo":{"principalTypes":["User"],"resourceTypes":["Referral"]}},"RespondToOffer":{"appliesTo":{"principalTypes":["User"],"resourceTypes":["Referral"]}},"ReleaseHold":{"appliesTo":{"principalTypes":["User"],"resourceTypes":["Referral"]}},"Handover":{"appliesTo":{"principalTypes":["User"],"resourceTypes":["Referral"]}}}}}'
+
+  PolicyControlRoomAll:
+    Type: AWS::VerifiedPermissions::Policy
+    Properties:
+      PolicyStoreId: !GetAtt PolicyStore.PolicyStoreId
+      Definition:
+        Static:
+          Description: District control room can see and override everything
+          Statement: |
+            permit (principal in ShishirSetu::Role::"ControlRoom", action, resource);
+
+  PolicyReadCapacity:
+    Type: AWS::VerifiedPermissions::Policy
+    Properties:
+      PolicyStoreId: !GetAtt PolicyStore.PolicyStoreId
+      Definition:
+        Static:
+          Description: Any signed-in role can read beds and capacity
+          Statement: |
+            permit (principal, action == ShishirSetu::Action::"ReadCapacity", resource)
+            when { principal in ShishirSetu::Role::"Doctor" || principal in ShishirSetu::Role::"HospitalDesk" || principal in ShishirSetu::Role::"Crew" };
+
+  PolicyDeskUpdatesOwnCapacity:
+    Type: AWS::VerifiedPermissions::Policy
+    Properties:
+      PolicyStoreId: !GetAtt PolicyStore.PolicyStoreId
+      Definition:
+        Static:
+          Description: A hospital desk can only edit its own capacity
+          Statement: |
+            permit (principal in ShishirSetu::Role::"HospitalDesk", action == ShishirSetu::Action::"UpdateCapacity", resource)
+            when { principal has hospital && principal.hospital == resource.code };
+
+  PolicyReferAndMatch:
+    Type: AWS::VerifiedPermissions::Policy
+    Properties:
+      PolicyStoreId: !GetAtt PolicyStore.PolicyStoreId
+      Definition:
+        Static:
+          Description: Doctors and hospital desks can refer and see ranked beds
+          Statement: |
+            permit (principal, action in [ShishirSetu::Action::"CreateReferral", ShishirSetu::Action::"Match"], resource)
+            when { principal in ShishirSetu::Role::"Doctor" || principal in ShishirSetu::Role::"HospitalDesk" };
+
+  PolicyOwnReferrals:
+    Type: AWS::VerifiedPermissions::Policy
+    Properties:
+      PolicyStoreId: !GetAtt PolicyStore.PolicyStoreId
+      Definition:
+        Static:
+          Description: Doctors and desks read or release referrals from or to their own hospital
+          Statement: |
+            permit (principal, action in [ShishirSetu::Action::"ReadReferral", ShishirSetu::Action::"ReleaseHold"], resource)
+            when {
+              (principal in ShishirSetu::Role::"Doctor" || principal in ShishirSetu::Role::"HospitalDesk") && principal has hospital &&
+              (resource.fromHospital == principal.hospital || (resource has toHospital && resource.toHospital == principal.hospital))
+            };
+
+  PolicyReceivingDeskAnswers:
+    Type: AWS::VerifiedPermissions::Policy
+    Properties:
+      PolicyStoreId: !GetAtt PolicyStore.PolicyStoreId
+      Definition:
+        Static:
+          Description: Only the receiving hospital desk accepts, declines or receives the patient
+          Statement: |
+            permit (principal in ShishirSetu::Role::"HospitalDesk", action in [ShishirSetu::Action::"RespondToOffer", ShishirSetu::Action::"Handover"], resource)
+            when { principal has hospital && resource has toHospital && resource.toHospital == principal.hospital };
+
+  AvpAccess:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Description: Ask Verified Permissions for a decision
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: [verifiedpermissions:IsAuthorized]
+            Resource: !GetAtt PolicyStore.Arn
+
   # ---------- API (HTTP API: cheaper than REST, built-in JWT authorizer)
   Api:
     Type: AWS::Serverless::HttpApi
@@ -149,6 +238,7 @@ Resources:
       CodeUri: .
       Environment: { Variables: { SAGA_ARN: !Ref Saga } }
       Policies:
+        - !Ref AvpAccess
         - DynamoDBCrudPolicy: { TableName: !Ref Table }
         - SNSPublishMessagePolicy: { TopicName: !GetAtt AlertsTopic.TopicName }
         - StepFunctionsExecutionPolicy: { StateMachineName: !GetAtt Saga.Name }
@@ -170,7 +260,9 @@ Resources:
     Properties:
       Handler: matcher.handler
       CodeUri: .
-      Policies: [{ DynamoDBReadPolicy: { TableName: !Ref Table } }]
+      Policies:
+        - { DynamoDBReadPolicy: { TableName: !Ref Table } }
+        - !Ref AvpAccess
       Events:
         Match: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: /match } }
     Metadata:
@@ -184,6 +276,7 @@ Resources:
       CodeUri: .
       Environment: { Variables: { SAGA_ARN: !Ref Saga } }
       Policies:
+        - !Ref AvpAccess
         - DynamoDBCrudPolicy: { TableName: !Ref Table }
         - StepFunctionsExecutionPolicy: { StateMachineName: !GetAtt Saga.Name }
       Events:
@@ -201,6 +294,7 @@ Resources:
       CodeUri: .
       Environment: { Variables: { SAGA_ARN: !Ref Saga } }
       Policies:
+        - !Ref AvpAccess
         - DynamoDBCrudPolicy: { TableName: !Ref Table }
         - Statement:
             - Effect: Allow
@@ -226,6 +320,7 @@ Resources:
       Handler: crew.handler
       CodeUri: .
       Policies:
+        - !Ref AvpAccess
         - DynamoDBCrudPolicy: { TableName: !Ref Table }
         - Statement:
             - Effect: Allow
@@ -248,6 +343,7 @@ Resources:
       Timeout: 28 # HTTP API gives up at 30 s
       Environment: { Variables: { TRIAGE_MODEL: us.amazon.nova-2-lite-v1:0 } }
       Policies:
+        - !Ref AvpAccess
         - Statement:
             - Effect: Allow
               Action: [bedrock:InvokeModel]
@@ -680,7 +776,9 @@ Resources:
     Properties:
       Handler: alerts.handler
       CodeUri: .
-      Policies: [{ DynamoDBCrudPolicy: { TableName: !Ref Table } }]
+      Policies:
+        - { DynamoDBCrudPolicy: { TableName: !Ref Table } }
+        - !Ref AvpAccess
       Events:
         List: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: GET, Path: /alerts } }
         Ack: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: '/alerts/{id}/ack' } }
@@ -739,6 +837,7 @@ Resources:
       CodeUri: .
       Timeout: 25
       Policies:
+        - !Ref AvpAccess
         - DynamoDBCrudPolicy: { TableName: !Ref Table }
         - SNSPublishMessagePolicy: { TopicName: !GetAtt AlertsTopic.TopicName }
       Events:
@@ -785,6 +884,8 @@ Outputs:
     Value: !GetAtt EventsApi.Dns.Realtime
   AlertsTopicArn:
     Value: !Ref AlertsTopic
+  PolicyStoreId:
+    Value: !GetAtt PolicyStore.PolicyStoreId
   WebAppId:
     Value: !GetAtt WebApp.AppId
   WebUrl:

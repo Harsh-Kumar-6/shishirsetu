@@ -168,6 +168,7 @@ export const api = {
   handover: (id: string) => call<ReferralDetail>('POST', `/referrals/${id}/handover`),
   ambulances: () => call<{ ambulances: Ambulance[] }>('GET', '/ambulances'),
   crewMe: () => call<CrewJob>('GET', '/crew/me'),
-  crewStatus: (to: 'PICKED_UP' | 'IN_TRANSIT' | 'ARRIVED') => call<{ referral: Referral }>('POST', '/crew/status', { to }),
-  crewLocation: (lat: number, lng: number) => call<{ ok: boolean }>('POST', '/crew/location', { lat, lng }),
+  crewStatus: (to: 'PICKED_UP' | 'IN_TRANSIT' | 'ARRIVED', at?: string) =>
+    call<{ referral: Referral; already?: boolean }>('POST', '/crew/status', { to, at }),
+  crewLocation: (lat: number, lng: number, at?: string) => call<{ ok: boolean }>('POST', '/crew/location', { lat, lng, at }),
 };

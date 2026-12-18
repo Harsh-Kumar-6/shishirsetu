@@ -11,7 +11,7 @@ export const SURGE_THRESHOLD = 0.85;
 // ---- HTTP: GET /alerts, POST /alerts/{id}/ack
 export const handler = router({
   'GET /alerts': async (_ev, auth) => {
-    authorize(auth, 'ReadCapacity');
+    await authorize(auth, 'ReadCapacity');
     return { alerts: await listAlerts() };
   },
   'POST /alerts/{id}/ack': async (ev, auth) => {

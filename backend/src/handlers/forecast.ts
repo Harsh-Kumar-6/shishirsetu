@@ -10,7 +10,7 @@ const RunSchema = z.object({
 
 export const handler = router({
   'GET /forecast': async (_ev, auth) => {
-    authorize(auth, 'ReadCapacity');
+    await authorize(auth, 'ReadCapacity');
     return { forecast: await getForecast() };
   },
   /** Body optional. { whatIf: { aqi, nightMinC } } runs a scenario without saving it. */

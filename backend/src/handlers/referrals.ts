@@ -1,5 +1,5 @@
 // Referrals: create (after the doctor confirms triage), list for the board, read one with its history.
-import { authorize, isAllowed } from '../lib/authz';
+import { allowed, authorize } from '../lib/authz';
 import { HttpError, parseBody, pathParam, router } from '../lib/http';
 import { createReferral, getReferralDetail, listReferrals, newReferralId, transitionState } from '../lib/referrals';
 import { startSaga } from '../lib/saga';
@@ -8,7 +8,7 @@ import type { Referral } from '../shared/types';
 
 export const handler = router({
   'POST /referrals': async (ev, auth) => {
-    authorize(auth, 'CreateReferral');
+    await authorize(auth, 'CreateReferral');
     const b = parseBody(ev, CreateReferralSchema);
     const isControl = auth.roles.includes('ControlRoom');
     const fromHospitalId = isControl ? b.fromHospitalId : auth.hospitalId;
@@ -45,14 +45,14 @@ export const handler = router({
   },
 
   'GET /referrals': async (_ev, auth) => {
-    const all = isAllowed(auth, 'ListAllReferrals');
+    const all = await allowed(auth, 'ListAllReferrals');
     if (!all && !auth.hospitalId) throw new HttpError(403, 'FORBIDDEN', 'No hospital on this account');
     return { referrals: await listReferrals(all ? null : auth.hospitalId) };
   },
 
   'GET /referrals/{id}': async (ev, auth) => {
     const detail = await getReferralDetail(pathParam(ev, 'id'));
-    authorize(auth, 'ReadReferral', { referral: detail.referral });
+    await authorize(auth, 'ReadReferral', { referral: detail.referral });
     return detail;
   },
 });

@@ -7,18 +7,18 @@ import { CapacityChangeSchema, ResourcesSchema } from '../shared/schemas';
 
 export const handler = router({
   'GET /hospitals': async (_ev, auth) => {
-    authorize(auth, 'ReadCapacity');
+    await authorize(auth, 'ReadCapacity');
     return { hospitals: await districtSnapshot(), at: new Date().toISOString() };
   },
 
   'GET /hospitals/{id}': async (ev, auth) => {
-    authorize(auth, 'ReadCapacity');
+    await authorize(auth, 'ReadCapacity');
     return { hospital: await getHospital(pathParam(ev, 'id')) };
   },
 
   'POST /hospitals/{id}/capacity': async (ev, auth) => {
     const hospitalId = pathParam(ev, 'id');
-    authorize(auth, 'UpdateCapacity', { hospitalId });
+    await authorize(auth, 'UpdateCapacity', { hospitalId });
     const b = parseBody(ev, CapacityChangeSchema);
     try {
       return { capacity: await adjustCapacity(hospitalId, b.ward, b.occupiedDelta, b.totalDelta) };
@@ -33,7 +33,7 @@ export const handler = router({
 
   'POST /hospitals/{id}/resources': async (ev, auth) => {
     const hospitalId = pathParam(ev, 'id');
-    authorize(auth, 'UpdateCapacity', { hospitalId });
+    await authorize(auth, 'UpdateCapacity', { hospitalId });
     return { hospital: await updateResources(hospitalId, parseBody(ev, ResourcesSchema)) };
   },
 });

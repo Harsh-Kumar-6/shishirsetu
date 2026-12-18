@@ -8,7 +8,7 @@ import { MatchSchema } from '../shared/schemas';
 
 export const handler = router({
   'POST /match': async (ev, auth) => {
-    authorize(auth, 'Match');
+    await authorize(auth, 'Match');
     const b = parseBody(ev, MatchSchema);
     const fromId = b.fromHospitalId ?? auth.hospitalId;
     if (!fromId) throw new HttpError(400, 'BAD_REQUEST', 'fromHospitalId is required');

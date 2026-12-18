@@ -8,7 +8,7 @@ const Body = z.object({ note: z.string().trim().min(8, 'Write a little more abou
 
 export const handler = router({
   'POST /triage': async (ev, auth) => {
-    authorize(auth, 'CreateReferral');
+    await authorize(auth, 'CreateReferral');
     const { note } = parseBody(ev, Body);
     try {
       const r = await triage(note);

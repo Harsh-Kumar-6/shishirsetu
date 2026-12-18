@@ -2,7 +2,8 @@
 // and optional GPS sharing that keeps everyone's ETA honest.
 import { useEffect, useRef, useState } from 'react';
 import type { ReferralState } from '@shared/types';
-import { api } from '../lib/api';
+import { api, type CrewJob } from '../lib/api';
+import { flush, sendOrQueue, useOutbox } from '../lib/outbox';
 import { DEPARTMENTS, EQUIPMENT, cx, hhmm, minsUntil } from '../lib/format';
 import { useAction, useNow, usePoll } from '../lib/hooks';
 import { Btn, Empty, ErrorLine, PriorityTag, Section, StateTrack } from '../components/ui';
@@ -20,16 +21,54 @@ export function Crew({ username }: { username: string }) {
   const job = usePoll(() => api.crewMe(), 5000, [], (m) => m.t === 'ambulance' || m.t === 'referral');
   const act = useAction();
   const now = useNow(15_000);
+  const box = useOutbox(username);
   const gps = useGps();
+  // Steps pressed while offline show at once; the server catches up when the queue is sent.
+  const [pressed, setPressed] = useState<ReferralState | null>(null);
 
-  if (job.error && !job.data) return <ErrorLine>{job.error.message}</ErrorLine>;
-  if (!job.data) return <p className="label">Loading…</p>;
-  const { ambulance: unit, referral: ref, from, to } = job.data;
+  // Last known job, so the screen still opens with no network.
+  const cacheKey = `shishirsetu.crewjob.${username}`;
+  useEffect(() => {
+    if (job.data) {
+      try {
+        localStorage.setItem(cacheKey, JSON.stringify(job.data));
+      } catch {
+        /* ignore */
+      }
+    }
+  }, [job.data, cacheKey]);
+  const cached = (() => {
+    try {
+      return JSON.parse(localStorage.getItem(cacheKey) ?? 'null') as CrewJob | null;
+    } catch {
+      return null;
+    }
+  })();
+  const data = job.data ?? cached;
+
+  if (!data) return job.error ? <ErrorLine>{job.error.message}</ErrorLine> : <p className="label">Loading…</p>;
+  const { ambulance: unit, from, to } = data;
+  const order: ReferralState[] = ['DISPATCHED', 'PICKED_UP', 'IN_TRANSIT', 'ARRIVED'];
+  const serverRef = data.referral;
+  const ref = serverRef && pressed && order.indexOf(pressed) > order.indexOf(serverRef.state) && order.includes(serverRef.state)
+    ? { ...serverRef, state: pressed }
+    : serverRef;
   const next = ref ? NEXT[ref.state] : undefined;
+  const offline = !box.online || (!!job.error && !job.data);
   const headingTo = ref?.state === 'DISPATCHED' ? from : to;
 
   return (
     <div className="mx-auto max-w-lg space-y-8">
+      {(offline || box.pending > 0) && (
+        <div className={cx('flex items-center justify-between px-3 py-2 text-[13px]', offline ? 'bg-held/15' : 'bg-sheet')}>
+          <span>
+            <b>{offline ? 'Offline.' : 'Back online.'}</b>{' '}
+            {box.pending > 0 ? `${box.pending} update${box.pending > 1 ? 's' : ''} saved on this phone, sent automatically when the network is back.` : 'Showing the last known job.'}
+          </span>
+          {!offline && box.pending > 0 && <button className="label hover:!text-ink" onClick={() => flush()}>Send now</button>}
+        </div>
+      )}
+      {box.lastError && <ErrorLine>{box.lastError}</ErrorLine>}
       <div className="flex items-baseline justify-between border-b border-rule pb-3">
         <div>
           <p className="label">Unit</p>
@@ -88,8 +127,9 @@ export function Crew({ username }: { username: string }) {
           ) : next ? (
             <Btn className="h-16 w-full text-lg" variant={next.to === 'ARRIVED' ? 'accept' : 'primary'} busy={!!act.busy}
               onClick={() => act.run('status', async () => {
-                await api.crewStatus(next.to);
-                await job.refresh();
+                const queued = await sendOrQueue('status', { to: next.to });
+                setPressed(next.to);
+                if (!queued) await job.refresh();
               })}>
               {next.label(to?.name ?? 'hospital')}
             </Btn>
@@ -161,10 +201,10 @@ function useGps() {
       (pos) => {
         if (Date.now() - lastRef.current < 10_000) return;
         lastRef.current = Date.now();
-        api.crewLocation(pos.coords.latitude, pos.coords.longitude)
-          .then(() => {
+        sendOrQueue('location', { lat: pos.coords.latitude, lng: pos.coords.longitude })
+          .then((queued) => {
             setLastSent(Date.now());
-            setError(null);
+            setError(queued ? 'Offline: last position kept, sent when back online' : null);
           })
           .catch((e) => setError((e as Error).message));
       },

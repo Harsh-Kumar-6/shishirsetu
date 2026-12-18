@@ -13,7 +13,7 @@ export const handler = router({
   'POST /referrals/{id}/hold': async (ev, auth) => {
     const id = pathParam(ev, 'id');
     const ref = await getReferral(id);
-    authorize(auth, 'PlaceHold', { referral: ref });
+    await authorize(auth, 'PlaceHold', { referral: ref });
     const b = parseBody(ev, HoldSchema);
     if (b.hospitalId === ref.fromHospitalId) {
       throw new HttpError(400, 'BAD_REQUEST', 'Cannot refer a patient to the hospital they are leaving');
@@ -25,7 +25,7 @@ export const handler = router({
   'POST /referrals/{id}/accept': async (ev, auth) => {
     const id = pathParam(ev, 'id');
     const ref = await getReferral(id);
-    authorize(auth, 'RespondToOffer', { referral: ref });
+    await authorize(auth, 'RespondToOffer', { referral: ref });
     if (ref.state !== 'SOFT_HOLD') {
       throw new HttpError(409, 'OFFER_CLOSED', 'This offer is no longer open (it expired or was withdrawn)', { state: ref.state });
     }
@@ -40,7 +40,7 @@ export const handler = router({
   'POST /referrals/{id}/decline': async (ev, auth) => {
     const id = pathParam(ev, 'id');
     const ref = await getReferral(id);
-    authorize(auth, 'RespondToOffer', { referral: ref });
+    await authorize(auth, 'RespondToOffer', { referral: ref });
     const token = await getOfferToken(id); // read before release clears it
     const r = await releaseHold(id, auth.username, `declined by ${ref.toHospitalId}`, 'MATCHING', {
       onlyFrom: ['SOFT_HOLD'],
@@ -55,7 +55,7 @@ export const handler = router({
   'POST /referrals/{id}/skip': async (ev, auth) => {
     const id = pathParam(ev, 'id');
     const ref = await getReferral(id);
-    authorize(auth, 'ReleaseHold', { referral: ref });
+    await authorize(auth, 'ReleaseHold', { referral: ref });
     const token = await getOfferToken(id);
     const r = await releaseHold(id, auth.username, `skipped by referrer (no answer from ${ref.toHospitalId})`, 'MATCHING', {
       onlyFrom: ['SOFT_HOLD'],
@@ -70,7 +70,7 @@ export const handler = router({
   'POST /referrals/{id}/cancel': async (ev, auth) => {
     const id = pathParam(ev, 'id');
     const ref = await getReferral(id);
-    authorize(auth, 'ReleaseHold', { referral: ref });
+    await authorize(auth, 'ReleaseHold', { referral: ref });
     const r = await releaseHold(id, auth.username, 'referral cancelled', 'CANCELLED');
     if (!r.released) {
       const ok =
@@ -89,7 +89,7 @@ export const handler = router({
   'POST /referrals/{id}/handover': async (ev, auth) => {
     const id = pathParam(ev, 'id');
     const ref = await getReferral(id);
-    authorize(auth, 'Handover', { referral: ref });
+    await authorize(auth, 'Handover', { referral: ref });
     await consumeHold(id, auth.username);
     if (ref.ambulanceId) await freeAmbulance(ref.ambulanceId, id); // unit back on the free list
     return getReferralDetail(id);

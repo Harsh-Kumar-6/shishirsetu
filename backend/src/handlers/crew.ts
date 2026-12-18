@@ -16,8 +16,15 @@ const NEXT: Record<string, { from: ReferralState[]; unit: AmbulanceStatus; label
   ARRIVED: { from: ['PICKED_UP', 'IN_TRANSIT'], unit: 'at_hospital', label: 'arrived at hospital' },
 };
 
-const StatusSchema = z.object({ to: z.enum(['PICKED_UP', 'IN_TRANSIT', 'ARRIVED']) });
-const LocationSchema = z.object({ lat: z.number().min(-90).max(90), lng: z.number().min(-180).max(180) });
+const StatusSchema = z.object({
+  to: z.enum(['PICKED_UP', 'IN_TRANSIT', 'ARRIVED']),
+  /** When the crew pressed the button (may be minutes ago if the phone was offline). */
+  at: z.string().datetime().optional(),
+});
+const LocationSchema2 = z.object({ lat: z.number().min(-90).max(90), lng: z.number().min(-180).max(180), at: z.string().datetime().optional() });
+
+/** Transport progress: a replayed or late update for a step already passed is a no-op, not an error. */
+const RANK: Partial<Record<ReferralState, number>> = { DISPATCHED: 0, PICKED_UP: 1, IN_TRANSIT: 2, ARRIVED: 3, HANDED_OVER: 4 };
 const ETA_EVERY_MS = 45_000; // road ETA at most every 45 s per unit (Location Service is billed per call)
 
 async function myUnit(auth: Auth) {
@@ -47,7 +54,7 @@ async function refreshEta(refId: string, pos: { lat: number; lng: number }) {
 
 export const handler = router({
   'GET /ambulances': async (_ev, auth) => {
-    authorize(auth, 'ReadCapacity');
+    await authorize(auth, 'ReadCapacity');
     return { ambulances: await listAmbulances() };
   },
 
@@ -66,13 +73,17 @@ export const handler = router({
   'POST /crew/status': async (ev, auth) => {
     const unit = await myUnit(auth);
     if (!unit.refId) throw new HttpError(409, 'NO_JOB', 'No transfer assigned to this unit');
-    const { to } = parseBody(ev, StatusSchema);
+    const { to, at } = parseBody(ev, StatusSchema);
     const ref = await getReferral(unit.refId);
     const step = NEXT[to];
+    // Offline queue replay or double tap: already there or past it -> success, nothing to do.
+    if ((RANK[ref.state] ?? -1) >= RANK[to]!) return { referral: ref, already: true };
     if (!step.from.includes(ref.state)) {
       throw new HttpError(409, 'BAD_STATE', `Transfer is ${ref.state}; cannot mark ${to}`, { state: ref.state });
     }
-    await transitionWithHold(ref.id, ref.state, to, auth.username, `unit ${unit.id} · ${step.label}`);
+    const lateMin = at ? Math.round((Date.now() - new Date(at).getTime()) / 60_000) : 0;
+    const when = lateMin >= 1 ? ` · pressed offline ${lateMin} min ago` : '';
+    await transitionWithHold(ref.id, ref.state, to, auth.username, `unit ${unit.id} · ${step.label}${when}`);
     await updateAmbulance(unit.id, { status: step.unit });
     if (to !== 'ARRIVED') await refreshEta(ref.id, unit);
     return { referral: await getReferral(ref.id) };
@@ -80,8 +91,11 @@ export const handler = router({
 
   'POST /crew/location': async (ev, auth) => {
     const unit = await myUnit(auth);
-    const pos = parseBody(ev, LocationSchema);
-    const due = unit.refId && (!unit.etaAt || Date.now() - new Date(unit.etaAt).getTime() > ETA_EVERY_MS);
+    const { lat, lng, at } = parseBody(ev, LocationSchema2);
+    // A position older than 2 minutes (queued offline) only updates the map, not the ETA.
+    const stale = at ? Date.now() - new Date(at).getTime() > 120_000 : false;
+    const pos = { lat, lng };
+    const due = !stale && unit.refId && (!unit.etaAt || Date.now() - new Date(unit.etaAt).getTime() > ETA_EVERY_MS);
     await updateAmbulance(unit.id, { ...pos, etaAt: due ? new Date().toISOString() : undefined });
     if (due) await refreshEta(unit.refId!, pos);
     return { ok: true, etaUpdated: !!due };

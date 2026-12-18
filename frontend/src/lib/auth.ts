@@ -120,7 +120,8 @@ export async function idToken(force = false): Promise<string> {
       return r.IdToken;
     })
     .catch((e) => {
-      save(null);
+      // Only a real rejection (expired / revoked) signs out. No network = keep the session.
+      if (!(e instanceof TypeError)) save(null);
       throw e;
     })
     .finally(() => {

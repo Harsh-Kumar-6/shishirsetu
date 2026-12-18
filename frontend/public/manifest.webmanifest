@@ -1,0 +1,10 @@
+{
+  "name": "ShishirSetu",
+  "short_name": "ShishirSetu",
+  "description": "District hospital coordination for the winter respiratory surge",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f3f0e8",
+  "theme_color": "#17140f",
+  "icons": [{ "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}
