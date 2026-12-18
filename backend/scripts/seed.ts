@@ -99,7 +99,7 @@ async function main() {
   do {
     const page = await ddb.send(new ScanCommand({ TableName: TABLE, ProjectionExpression: 'PK, SK', ExclusiveStartKey }));
     for (const it of page.Items ?? []) {
-      if (/^(REF|HOLD|HOSP|AMB|ALERT|ALERTKEY)#/.test(it.PK)) doomed.push({ PK: it.PK, SK: it.SK });
+      if (/^(REF|HOLD|HOSP|AMB|ALERT|ALERTKEY|FCST|SNAP)#/.test(it.PK)) doomed.push({ PK: it.PK, SK: it.SK });
     }
     ExclusiveStartKey = page.LastEvaluatedKey;
   } while (ExclusiveStartKey);

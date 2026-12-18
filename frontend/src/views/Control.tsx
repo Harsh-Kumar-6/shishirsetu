@@ -1,10 +1,10 @@
 // District control room: the whole district on one screen. Night-shift theme by default.
 import { useMemo, useState } from 'react';
 import { WARDS, type Ambulance, type Hospital, type Referral, type Ward } from '@shared/types';
-import { api, type Alert } from '../lib/api';
-import { ago, cx, isActive } from '../lib/format';
+import { api, type Alert, type Forecast } from '../lib/api';
+import { ago, cx, hhmm, isActive } from '../lib/format';
 import { useAction, useNow, usePoll } from '../lib/hooks';
-import { BedLegend, ErrorLine, Section } from '../components/ui';
+import { BedLegend, Btn, ErrorLine, Section } from '../components/ui';
 import { ReferralTable } from './Refer';
 
 export function Control() {
@@ -93,6 +93,8 @@ export function Control() {
           <CapacityMatrix hospitals={hospitals} />
         </Section>
       </div>
+
+      <SurgeOutlook hospitals={hospitals} />
 
       <Section title={`Referrals · ${active.length} active`}>
         <ReferralTable rows={referrals} names={names} />
@@ -274,5 +276,126 @@ function AlertsPanel({ alerts, onAck }: { alerts: Alert[]; onAck: () => Promise<
         ))}
       </ul>
     </section>
+  );
+}
+
+const pct = (x: number) => `${Math.round(x * 100)}%`;
+const tone = (x: number) => (x >= 0.95 ? 'text-crit' : x >= 0.85 ? 'text-held' : 'text-ink');
+const RISK_LABEL = { normal: 'Normal', raised: 'Raised', high: 'High', severe: 'Severe' } as const;
+
+/** Section 12: live air + cold -> respiratory risk -> which wards fill up next. Plus a what-if. */
+function SurgeOutlook({ hospitals }: { hospitals: Hospital[] }) {
+  const live = usePoll(() => api.forecast(), 60_000, [], (m) => m.t === 'forecast');
+  const act = useAction();
+  const [whatIf, setWhatIf] = useState<Forecast | null>(null);
+  const [aqi, setAqi] = useState('450');
+  const [cold, setCold] = useState('6');
+  const f = whatIf ?? live.data?.forecast ?? null;
+  const names = Object.fromEntries(hospitals.map((h) => [h.id, h.short]));
+
+  const rows = f
+    ? hospitals
+        .map((h) => ({ h, cells: (['ICU', 'PICU', 'HDU'] as Ward[]).map((w) => f.wards[`${h.id}#${w}`]) }))
+        .filter((r) => r.cells.some(Boolean))
+        .sort((a, b) => Math.max(...b.cells.map((c) => c?.h24 ?? 0)) - Math.max(...a.cells.map((c) => c?.h24 ?? 0)))
+    : [];
+
+  return (
+    <Section
+      title={<>Winter surge outlook{f?.whatIf && <span className="ml-2 bg-held px-1.5 py-0.5 text-[10px] text-white">WHAT-IF</span>}</>}
+      aside={f && (f.whatIf ? 'scenario: not saved, not used for referrals' : `updated ${hhmm(f.at)} · air and temperature from Open-Meteo`)}
+    >
+      {!f && !live.data && !live.error ? (
+        <p className="label">Loading forecast…</p>
+      ) : !f ? (
+        <Btn variant="ghost" busy={act.busy === 'run'} onClick={() => act.run('run', async () => { await api.runForecast(); await live.refresh(); })}>
+          Run the first forecast
+        </Btn>
+      ) : (
+        <div className="grid gap-8 xl:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)]">
+          <div className="space-y-5">
+            <div className="grid grid-cols-3 border-y border-rule">
+              <Metric label="AQI (CPCB)" warn={(f.env.aqi ?? 0) > 200}>
+                {f.env.aqi ?? '—'}
+                <span className="ml-1 text-xs font-normal text-ink-3">{f.env.category}</span>
+              </Metric>
+              <Metric label="Night low">{f.env.nightMinC ?? '—'}<span className="text-base text-ink-3">°C</span></Metric>
+              <Metric label="Respiratory load" warn={f.risk === 'high' || f.risk === 'severe'}>
+                ×{f.multiplier.toFixed(2)}
+                <span className="ml-1 text-xs font-normal text-ink-3">{RISK_LABEL[f.risk]}</span>
+              </Metric>
+            </div>
+            {f.env.source === 'open-meteo' && (
+              <p className="text-xs text-ink-3">
+                PM2.5 {f.env.pm25Now} µg/m³ now, up to {f.env.pm25Next24Max} in the next 24 h; {f.env.tempNowC} °C now.
+                Each AQI point above 100 adds 0.15% to respiratory admissions, each °C below 12 at night adds 4%.
+              </p>
+            )}
+            {f.env.source === 'unavailable' && <p className="text-xs text-crit">Air and weather feed unavailable: trends only.</p>}
+            {f.fillingNext.length > 0 ? (
+              <div className="border-l-[3px] border-held px-3 py-2 text-[13px]">
+                <p className="font-semibold">Expected full within 6 h</p>
+                <p className="text-ink-2">{f.fillingNext.map((x) => `${names[x.hospitalId] ?? x.hospitalId} ${x.ward} (${pct(x.h6)})`).join(' · ')}</p>
+                <p className="mt-1 text-xs text-ink-3">New referrals are already ranked away from these. Consider surge beds.</p>
+              </div>
+            ) : (
+              <p className="text-[13px] text-ink-2">No critical-care ward is expected to fill in the next 6 h.</p>
+            )}
+
+            <form className="flex flex-wrap items-end gap-2 border-t border-rule pt-4"
+              onSubmit={(e) => { e.preventDefault(); act.run('whatif', async () => setWhatIf((await api.runForecast({ aqi: Number(aqi), nightMinC: Number(cold) })).forecast)); }}>
+              <label><span className="label mb-1 block">What if AQI</span><input className="num w-20" value={aqi} onChange={(e) => setAqi(e.target.value)} inputMode="numeric" /></label>
+              <label><span className="label mb-1 block">Night low °C</span><input className="num w-20" value={cold} onChange={(e) => setCold(e.target.value)} inputMode="numeric" /></label>
+              <Btn type="submit" variant="ghost" busy={act.busy === 'whatif'}>Run what-if</Btn>
+              {whatIf ? (
+                <Btn type="button" variant="quiet" onClick={() => setWhatIf(null)}>Back to live</Btn>
+              ) : (
+                <Btn type="button" variant="quiet" disabled={!!act.busy} onClick={() => act.run('run', async () => { await api.runForecast(); await live.refresh(); })}>Refresh live</Btn>
+              )}
+            </form>
+          </div>
+
+          <div className="overflow-x-auto">
+            <p className="label mb-2">Who fills up next · beds in use now → in 6 h → in 24 h</p>
+            <table className="w-full min-w-[520px] text-[13px]">
+              <thead>
+                <tr className="text-left">
+                  <th className="label pb-2 font-semibold">Hospital</th>
+                  {['ICU', 'PICU', 'HDU'].map((w) => <th key={w} className="label pb-2 font-semibold">{w}</th>)}
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map(({ h, cells }) => (
+                  <tr key={h.id} className="border-t border-rule">
+                    <td className="py-2 pr-3 font-semibold">{h.short}</td>
+                    {cells.map((c, i) => (
+                      <td key={i} className="py-2 pr-3">
+                        {c ? (
+                          <div>
+                            <span className="num">
+                              <span className={tone(c.now)}>{pct(c.now)}</span>
+                              <span className="text-ink-3"> → </span>
+                              <span className={tone(c.h6)}>{pct(c.h6)}</span>
+                              <span className="text-ink-3"> → </span>
+                              <span className={cx('font-semibold', tone(c.h24))}>{pct(c.h24)}</span>
+                            </span>
+                            <div className="mt-1 flex h-[3px] w-28 bg-rule" title={`${pct(c.h24)} in 24 h`}>
+                              <span className={c.h24 >= 0.95 ? 'bg-crit' : c.h24 >= 0.85 ? 'bg-held' : 'bg-free'} style={{ width: `${Math.min(100, c.h24 * 100)}%` }} />
+                            </div>
+                          </div>
+                        ) : <span className="text-ink-3">·</span>}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <p className="mt-2 text-xs text-ink-3">
+              Rule-based model (not trained): current occupancy + weather-driven extra admissions + the ward's own trend over the last hours. Over 100% = demand beyond beds.
+            </p>
+          </div>
+        </div>
+      )}
+    </Section>
   );
 }

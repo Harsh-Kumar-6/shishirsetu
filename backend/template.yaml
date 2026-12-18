@@ -555,6 +555,7 @@ Resources:
             - Pattern: '{"dynamodb":{"Keys":{"PK":{"S":[{"prefix":"REF#"}]},"SK":{"S":["META"]}}}}'
             - Pattern: '{"dynamodb":{"Keys":{"PK":{"S":[{"prefix":"AMB#"}]}}}}'
             - Pattern: '{"dynamodb":{"Keys":{"PK":{"S":[{"prefix":"ALERT#"}]}}}}'
+            - Pattern: '{"dynamodb":{"Keys":{"PK":{"S":[{"prefix":"FCST#"}]}}}}'
       Target: !GetAtt Bus.Arn
       TargetParameters:
         EventBridgeEventBusParameters:
@@ -705,6 +706,40 @@ Resources:
     Metadata:
       BuildMethod: esbuild
       BuildProperties: { Minify: true, Target: es2022, Sourcemap: true, EntryPoints: [src/handlers/watchdog.ts] }
+
+  ForecastFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: forecast.handler
+      CodeUri: .
+      Timeout: 25
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref Table }
+        - SNSPublishMessagePolicy: { TopicName: !GetAtt AlertsTopic.TopicName }
+      Events:
+        Get: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: GET, Path: /forecast } }
+        Run: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: /forecast/run } }
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties: { Minify: true, Target: es2022, Sourcemap: true, EntryPoints: [src/handlers/forecast.ts] }
+
+  ForecastScheduleFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: forecast.scheduled
+      CodeUri: .
+      Timeout: 25
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref Table }
+        - SNSPublishMessagePolicy: { TopicName: !GetAtt AlertsTopic.TopicName }
+      Events:
+        Hourly:
+          Type: ScheduleV2
+          Properties:
+            ScheduleExpression: rate(1 hour)
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties: { Minify: true, Target: es2022, Sourcemap: true, EntryPoints: [src/handlers/forecast.ts] }
 
 Outputs:
   ApiUrl:

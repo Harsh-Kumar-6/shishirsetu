@@ -16,12 +16,14 @@ export type LiveMessage =
   | { t: 'hospital'; id: string }
   | { t: 'ambulance'; id: string; refId?: string }
   | { t: 'alert'; id: string; severity?: string }
+  | { t: 'forecast'; id: string }
   | { t: 'referral'; id: string; state?: string; from?: string; to?: string; prevTo?: string };
 
 export function toMessage(r: StreamRecord): LiveMessage | null {
   const keys = unmarshall(r.dynamodb.Keys as any);
   const pk = String(keys.PK);
   if (pk.startsWith('HOSP#')) return { t: 'hospital', id: pk.slice(5) };
+  if (pk.startsWith('FCST#')) return { t: 'forecast', id: pk.slice(5) };
   if (pk.startsWith('ALERT#')) {
     const n = r.dynamodb.NewImage ? unmarshall(r.dynamodb.NewImage as any) : {};
     return { t: 'alert', id: pk.slice(6), severity: n.severity };

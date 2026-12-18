@@ -97,7 +97,39 @@ export interface Alert {
   ackAt?: string;
 }
 
+export interface WardForecast {
+  hospitalId: string;
+  ward: Needs['ward'];
+  total: number;
+  now: number;
+  h6: number;
+  h12: number;
+  h24: number;
+  trendPerHour: number;
+}
+
+export interface Forecast {
+  at: string;
+  whatIf?: boolean;
+  env: {
+    source: 'open-meteo' | 'unavailable' | 'what-if';
+    pm25Now: number | null;
+    pm25Next24Max: number | null;
+    aqi: number | null;
+    category: string | null;
+    tempNowC: number | null;
+    nightMinC: number | null;
+  };
+  multiplier: number;
+  risk: 'normal' | 'raised' | 'high' | 'severe';
+  wards: Record<string, WardForecast>;
+  fillingNext: { hospitalId: string; ward: Needs['ward']; h6: number }[];
+}
+
 export const api = {
+  forecast: () => call<{ forecast: Forecast | null }>('GET', '/forecast'),
+  runForecast: (whatIf?: { aqi: number; nightMinC: number }) =>
+    call<{ forecast: Forecast }>('POST', '/forecast/run', whatIf ? { whatIf } : undefined),
   alerts: () => call<{ alerts: Alert[] }>('GET', '/alerts'),
   ackAlert: (id: string) => call<{ ok: boolean }>('POST', `/alerts/${id}/ack`),
   triage: (note: string) => call<TriageResult>('POST', '/triage', { note }),

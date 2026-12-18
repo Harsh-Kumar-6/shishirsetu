@@ -4,6 +4,7 @@
 import { raiseAlert } from '../lib/alerts';
 import { dispatch, getAmbulance, resumeTransport } from '../lib/ambulances';
 import { districtSnapshot, getHospital } from '../lib/capacity';
+import { forecast6hMap } from '../lib/forecast';
 import { HttpError } from '../lib/http';
 import { placeHold, releaseHold } from '../lib/holds';
 import { rankHospitals } from '../lib/matcher';
@@ -30,7 +31,7 @@ export async function handler(ev: StepEvent): Promise<Record<string, unknown>> {
   switch (ev.action) {
     case 'match': {
       if (ref.state !== 'MATCHING') return { stop: true, state: ref.state };
-      const hospitals = await districtSnapshot();
+      const [hospitals, forecast6h] = await Promise.all([districtSnapshot(), forecast6hMap()]);
       const from = hospitals.find((h) => h.id === ref.fromHospitalId);
       if (!from) return { stop: true, state: ref.state };
       // Rerouting with the patient already on board: rank from where the ambulance is now.
@@ -38,6 +39,7 @@ export async function handler(ev: StepEvent): Promise<Record<string, unknown>> {
       const { candidates } = rankHospitals(hospitals, ref.needs, unit ?? from, {
         excludeHospitalIds: [ref.fromHospitalId, ...(ref.excluded ?? [])],
         priority: ref.priority,
+        forecast6h,
         limit: 10,
       });
       const pick = candidates.find((c) => c.hospitalId === ref.preferredHospitalId) ?? candidates[0];
