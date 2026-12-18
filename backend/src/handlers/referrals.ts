@@ -25,6 +25,7 @@ export const handler = router({
       holdAttempt: 0,
       excluded: [],
       preferredHospitalId: b.preferredHospitalId,
+      sagaRun: undefined,
       createdBy: auth.username,
       createdAt: now,
       updatedAt: now,

@@ -1,9 +1,9 @@
 // District control room: the whole district on one screen. Night-shift theme by default.
 import { useMemo, useState } from 'react';
 import { WARDS, type Ambulance, type Hospital, type Referral, type Ward } from '@shared/types';
-import { api } from '../lib/api';
-import { cx, isActive } from '../lib/format';
-import { usePoll } from '../lib/hooks';
+import { api, type Alert } from '../lib/api';
+import { ago, cx, isActive } from '../lib/format';
+import { useAction, useNow, usePoll } from '../lib/hooks';
 import { BedLegend, ErrorLine, Section } from '../components/ui';
 import { ReferralTable } from './Refer';
 
@@ -11,6 +11,7 @@ export function Control() {
   const district = usePoll(() => api.hospitals(), 4000, [], (m) => m.t === 'hospital');
   const refs = usePoll(() => api.referrals(), 3000, [], (m) => m.t === 'referral');
   const amb = usePoll(() => api.ambulances(), 5000, [], (m) => m.t === 'ambulance');
+  const alerts = usePoll(() => api.alerts(), 8000, [], (m) => m.t === 'alert');
   const ambulances = amb.data?.ambulances ?? [];
   const [focusWard, setFocusWard] = useState<Ward>('PICU');
   const hospitals = district.data?.hospitals ?? [];
@@ -46,6 +47,8 @@ export function Control() {
         </Metric>
         <Metric label="Offers waiting" warn={offers > 0}>{offers}</Metric>
       </div>
+
+      <AlertsPanel alerts={alerts.data?.alerts ?? []} onAck={alerts.refresh} />
 
       {escalated.length > 0 && (
         <div className="border-l-[3px] border-crit bg-crit/5 px-4 py-3">
@@ -232,5 +235,44 @@ function CapacityMatrix({ hospitals }: { hospitals: Hospital[] }) {
         </tbody>
       </table>
     </div>
+  );
+}
+
+function AlertsPanel({ alerts, onAck }: { alerts: Alert[]; onAck: () => Promise<void> }) {
+  const act = useAction();
+  const now = useNow(15_000);
+  const open = alerts.filter((a) => !a.ackAt);
+  const recent = alerts.filter((a) => a.ackAt).slice(0, 3);
+  if (!alerts.length) return null;
+  return (
+    <section>
+      <header className="mb-2 flex items-center gap-3">
+        <h2 className={cx('label shrink-0', open.length ? '!text-crit' : '!text-ink-2')}>Alerts · {open.length} open</h2>
+        <div className="h-px flex-1 bg-rule" />
+        <span className="text-xs text-ink-3">also sent by email to the district officer</span>
+      </header>
+      <ul className="divide-y divide-rule border-y border-rule">
+        {[...open, ...recent].map((a) => (
+          <li key={a.id} className={cx('grid grid-cols-[6px_1fr_auto] gap-3 py-2.5', a.ackAt && 'opacity-50')}>
+            <span className={cx('h-full', a.severity === 'red' ? 'bg-crit' : 'bg-held')} />
+            <div className="min-w-0">
+              <p className="text-[13px] font-semibold">{a.title}</p>
+              <p className="text-xs text-ink-2">{a.detail}</p>
+            </div>
+            <div className="flex flex-col items-end gap-1 text-right">
+              <span className="num text-xs text-ink-3">{ago(a.at, now)} ago</span>
+              {a.ackAt ? (
+                <span className="text-[11px] text-ink-3">seen by {a.ackBy}</span>
+              ) : (
+                <button className="label hover:!text-ink" disabled={!!act.busy}
+                  onClick={() => act.run(a.id, async () => { await api.ackAlert(a.id); await onAck(); })}>
+                  Acknowledge
+                </button>
+              )}
+            </div>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }

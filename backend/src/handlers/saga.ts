@@ -1,7 +1,8 @@
 // λ saga steps, called by the referral state machine (section 06 of the approach doc).
 // Every step re-reads the referral and is safe to retry: Step Functions may run a step twice,
 // and a desk may click Accept in the same second the offer times out.
-import { dispatch } from '../lib/ambulances';
+import { raiseAlert } from '../lib/alerts';
+import { dispatch, getAmbulance, resumeTransport } from '../lib/ambulances';
 import { districtSnapshot, getHospital } from '../lib/capacity';
 import { HttpError } from '../lib/http';
 import { placeHold, releaseHold } from '../lib/holds';
@@ -32,7 +33,9 @@ export async function handler(ev: StepEvent): Promise<Record<string, unknown>> {
       const hospitals = await districtSnapshot();
       const from = hospitals.find((h) => h.id === ref.fromHospitalId);
       if (!from) return { stop: true, state: ref.state };
-      const { candidates } = rankHospitals(hospitals, ref.needs, from, {
+      // Rerouting with the patient already on board: rank from where the ambulance is now.
+      const unit = ref.resumeState === 'IN_TRANSIT' && ref.ambulanceId ? await getAmbulance(ref.ambulanceId) : null;
+      const { candidates } = rankHospitals(hospitals, ref.needs, unit ?? from, {
         excludeHospitalIds: [ref.fromHospitalId, ...(ref.excluded ?? [])],
         priority: ref.priority,
         limit: 10,
@@ -83,8 +86,21 @@ export async function handler(ev: StepEvent): Promise<Record<string, unknown>> {
       // Accepted: send the best free ambulance. Not CONFIRMED any more = already dispatched or cancelled.
       if (ref.state !== 'CONFIRMED' || !ref.toHospitalId) return { done: true, state: ref.state };
       const [from, to] = await Promise.all([getHospital(ref.fromHospitalId), getHospital(ref.toHospitalId)]);
+      // Rerouted transfer: its ambulance is already out, just point it at the new hospital.
+      if (ref.resumeState && (await resumeTransport(ref, from, to))) return { done: true, resumed: ref.resumeState };
       const r = await dispatch(ref, from, to);
-      return r ? { done: true, ambulanceId: r.ambulance.id, etaMin: r.toPickup.minutes } : { done: false, reason: 'no free ambulance' };
+      if (r) return { done: true, ambulanceId: r.ambulance.id, etaMin: r.toPickup.minutes };
+      await raiseAlert({
+        key: `noamb-${ref.id}`,
+        dedupeMinutes: 15,
+        severity: ref.priority === 'P1' ? 'red' : 'amber',
+        kind: 'NO_AMBULANCE',
+        title: `No free ambulance for ${ref.priority} ${ref.id}`,
+        detail: `${ref.patient.label} at ${from.name} was accepted by ${to.name}, but every ambulance in the district is busy. Retrying every 30 s.`,
+        refId: ref.id,
+        hospitalId: ref.fromHospitalId,
+      });
+      return { done: false, reason: 'no free ambulance' };
     }
 
     case 'resume': {

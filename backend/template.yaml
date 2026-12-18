@@ -15,6 +15,18 @@ Parameters:
     Default: 180
     MinValue: 30
     Description: How long a hospital has to answer an offer before the saga moves on
+  AlertEmail:
+    Type: String
+    Default: ''
+    Description: Optional email for district alerts (SNS sends a confirmation link first)
+  WatchdogEnabled:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+
+Conditions:
+  HasAlertEmail: !Not [!Equals [!Ref AlertEmail, '']]
+  WatchdogOn: !Equals [!Ref WatchdogEnabled, 'true']
 
 Globals:
   Function:
@@ -27,6 +39,7 @@ Globals:
         TABLE_NAME: !Ref Table
         DISTRICT: !Ref District
         OFFER_SECONDS: !Ref OfferSeconds
+        ALERTS_TOPIC: !Ref AlertsTopic
         NODE_OPTIONS: --enable-source-maps
 
 Resources:
@@ -134,7 +147,15 @@ Resources:
     Properties:
       Handler: hospitals.handler
       CodeUri: .
-      Policies: [{ DynamoDBCrudPolicy: { TableName: !Ref Table } }]
+      Environment: { Variables: { SAGA_ARN: !Ref Saga } }
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref Table }
+        - SNSPublishMessagePolicy: { TopicName: !GetAtt AlertsTopic.TopicName }
+        - StepFunctionsExecutionPolicy: { StateMachineName: !GetAtt Saga.Name }
+        - Statement:
+            - Effect: Allow
+              Action: [states:SendTaskSuccess]
+              Resource: '*'
       Events:
         List: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: GET, Path: /hospitals } }
         Get: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: GET, Path: '/hospitals/{id}' } }
@@ -248,6 +269,7 @@ Resources:
       Timeout: 20
       Policies:
         - DynamoDBCrudPolicy: { TableName: !Ref Table }
+        - SNSPublishMessagePolicy: { TopicName: !GetAtt AlertsTopic.TopicName }
         - Statement:
             - Effect: Allow
               Action: [states:SendTaskSuccess]
@@ -532,6 +554,7 @@ Resources:
             - Pattern: '{"dynamodb":{"Keys":{"PK":{"S":[{"prefix":"HOSP#"}]}}}}'
             - Pattern: '{"dynamodb":{"Keys":{"PK":{"S":[{"prefix":"REF#"}]},"SK":{"S":["META"]}}}}'
             - Pattern: '{"dynamodb":{"Keys":{"PK":{"S":[{"prefix":"AMB#"}]}}}}'
+            - Pattern: '{"dynamodb":{"Keys":{"PK":{"S":[{"prefix":"ALERT#"}]}}}}'
       Target: !GetAtt Bus.Arn
       TargetParameters:
         EventBridgeEventBusParameters:
@@ -611,6 +634,78 @@ Resources:
       BranchName: main
       Stage: PRODUCTION
 
+  # ---------- alerts (section 10/14): bus rules + watchdog -> district feed + SNS
+  AlertsTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub ${AWS::StackName}-alerts
+      DisplayName: ShishirSetu
+
+  AlertsEmail:
+    Type: AWS::SNS::Subscription
+    Condition: HasAlertEmail
+    Properties:
+      TopicArn: !Ref AlertsTopic
+      Protocol: email
+      Endpoint: !Ref AlertEmail
+
+  AlertsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: alerts.handler
+      CodeUri: .
+      Policies: [{ DynamoDBCrudPolicy: { TableName: !Ref Table } }]
+      Events:
+        List: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: GET, Path: /alerts } }
+        Ack: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: '/alerts/{id}/ack' } }
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties: { Minify: true, Target: es2022, Sourcemap: true, EntryPoints: [src/handlers/alerts.ts] }
+
+  AlertRulesFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: alerts.onChange
+      CodeUri: .
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref Table }
+        - SNSPublishMessagePolicy: { TopicName: !GetAtt AlertsTopic.TopicName }
+      Events:
+        Changes:
+          Type: EventBridgeRule
+          Properties:
+            EventBusName: !Ref Bus
+            Pattern:
+              source: [shishirsetu.table]
+              detail:
+                dynamodb:
+                  Keys:
+                    PK:
+                      S: [{ prefix: 'REF#' }, { prefix: 'HOSP#' }]
+            RetryPolicy: { MaximumRetryAttempts: 2, MaximumEventAgeInSeconds: 300 }
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties: { Minify: true, Target: es2022, Sourcemap: true, EntryPoints: [src/handlers/alerts.ts] }
+
+  WatchdogFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: watchdog.handler
+      CodeUri: .
+      Timeout: 50
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref Table }
+        - SNSPublishMessagePolicy: { TopicName: !GetAtt AlertsTopic.TopicName }
+      Events:
+        EveryMinute:
+          Type: ScheduleV2
+          Properties:
+            ScheduleExpression: rate(1 minute)
+            State: !If [WatchdogOn, ENABLED, DISABLED]
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties: { Minify: true, Target: es2022, Sourcemap: true, EntryPoints: [src/handlers/watchdog.ts] }
+
 Outputs:
   ApiUrl:
     Value: !Sub https://${Api}.execute-api.${AWS::Region}.amazonaws.com
@@ -628,6 +723,8 @@ Outputs:
     Value: !GetAtt EventsApi.Dns.Http
   EventsRealtime:
     Value: !GetAtt EventsApi.Dns.Realtime
+  AlertsTopicArn:
+    Value: !Ref AlertsTopic
   WebAppId:
     Value: !GetAtt WebApp.AppId
   WebUrl:

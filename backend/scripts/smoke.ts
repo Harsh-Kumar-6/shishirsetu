@@ -18,6 +18,17 @@ async function main() {
   const as = async (u: string) => client(out, await login(out, u), true);
   const [doctor, control, deskC, deskD, deskE] = await Promise.all(['doctor.a', 'control', 'desk.c', 'desk.d', 'desk.e'].map(as));
   const desks: Record<string, Awaited<ReturnType<typeof as>>> = { C: deskC, D: deskD, E: deskE };
+  for (const h of ['B', 'F', 'G', 'H']) desks[h] = await as(`desk.${h.toLowerCase()}`);
+  const alertsFor = async (pred: (a: any) => boolean, label: string, ms = 20_000) => {
+    const t0 = Date.now();
+    while (Date.now() - t0 < ms) {
+      const hit = (await control('GET', '/alerts')).data.alerts?.find(pred);
+      if (hit) return hit;
+      await sleep(1000);
+    }
+    check(`${label} (no alert after ${ms / 1000}s)`, false);
+    return null;
+  };
 
   /** Poll a referral until pred holds (the saga runs asynchronously). */
   async function waitFor(id: string, pred: (r: any) => boolean, label: string, ms = 30_000) {
@@ -98,8 +109,47 @@ async function main() {
   const r3 = await refer({ needs: { ward: 'ICU', equipment: ['ECMO'] } });
   const id3 = r3.data.referral.id;
   await waitFor(id3, (r) => r.state === 'ESCALATED', 'no candidate → ESCALATED to the control room');
+  const esc = await alertsFor((a) => a.kind === 'ESCALATED' && a.refId === id3, 'escalation raises a red alert');
+  if (esc) check(`escalation alert on the board: "${esc.title}"`, esc.severity === 'red');
   const cancel3 = await control('POST', `/referrals/${id3}/cancel`);
   check('control room cancels the escalated referral', cancel3.data.referral?.state === 'CANCELLED', cancel3.data);
+
+  // ---- 3b. over-commit: a walk-in takes the bed held for an accepted transfer -> reroute, same ambulance
+  const r4 = await refer({ priority: 'P2', needs: { ward: 'ICU', equipment: [] }, preferredHospitalId: 'C', patient: { label: 'Man, 60 y, pneumonia' } });
+  const id4 = r4.data.referral.id;
+  await waitFor(id4, (r) => r.state === 'SOFT_HOLD' && r.toHospitalId === 'C', 'offer to C for the over-commit test');
+  await deskC('POST', `/referrals/${id4}/accept`);
+  d = await waitFor(id4, (r) => r.state === 'DISPATCHED', 'dispatched before the walk-in');
+  const unit4 = d.referral.ambulanceId;
+  const icuC = await cap('C', 'ICU');
+  if (icuC.available > 0) await deskC('POST', '/hospitals/C/capacity', { ward: 'ICU', occupiedDelta: icuC.available });
+  const refused = await deskC('POST', '/hospitals/C/capacity', { ward: 'ICU', occupiedDelta: 1 });
+  check('walk-in without force is refused (OVER_COMMIT)', refused.data.code === 'OVER_COMMIT', refused.data);
+  const forced = await deskC('POST', '/hospitals/C/capacity', { ward: 'ICU', occupiedDelta: 1, force: true });
+  check(`walk-in admitted anyway; ${id4} is the one bumped`, forced.status === 200 && forced.data.bumped?.id === id4, forced.data);
+  const icuAfter = await cap('C', 'ICU');
+  check('C ICU: held bed became the walk-in\'s (held −1, occupied +1, still 0 free)',
+    icuAfter.held === icuC.held - 1 && icuAfter.occupied === icuC.occupied + icuC.available + 1 && icuAfter.available === 0, { icuC, icuAfter });
+  d = await waitFor(id4, (r) => r.state === 'SOFT_HOLD' && r.toHospitalId !== 'C', 'reroute: saga offers another hospital');
+  const newH = d.referral.toHospitalId;
+  check(`rerouted to ${newH}, C excluded, unit ${unit4} kept`, (d.referral.excluded ?? []).includes('C') && d.referral.ambulanceId === unit4, d.referral);
+  await desks[newH]('POST', `/referrals/${id4}/accept`);
+  d = await waitFor(id4, (r) => r.state === 'DISPATCHED' && r.toHospitalId === newH, 'new hospital accepts → same ambulance resumes to it');
+  check('no second ambulance was dispatched', d.referral.ambulanceId === unit4, d.referral);
+  const bumpAlert = await alertsFor((a) => a.kind === 'OVER_COMMIT' && a.refId === id4, 'over-commit raises an alert');
+  if (bumpAlert) check(`over-commit alert: "${bumpAlert.title}"`, true);
+  await doctor('POST', `/referrals/${id4}/cancel`);
+  await deskC('POST', '/hospitals/C/capacity', { ward: 'ICU', occupiedDelta: -(icuC.available + 1) });
+
+  // ---- 3c. oxygen alert
+  const deskF = desks.F;
+  await deskF('POST', '/hospitals/F/resources', { o2Hours: 3 });
+  const o2 = await alertsFor((a) => a.kind === 'OXYGEN' && a.hospitalId === 'F', 'oxygen < 4 h raises an alert');
+  if (o2) check(`oxygen alert: "${o2.title}"`, o2.severity === 'red');
+  await deskF('POST', '/hospitals/F/resources', { o2Hours: 5 });
+  const ack = o2 && (await control('POST', `/alerts/${o2.id}/ack`));
+  check('control room acknowledges the alert', !!ack && ack.status === 200);
+  check('a desk cannot acknowledge alerts (403)', (await deskF('POST', `/alerts/${o2?.id}/ack`)).status === 403);
 
   // ---- 4. guards
   const free = (await cap('C', 'PICU')).available;

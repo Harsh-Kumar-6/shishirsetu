@@ -101,6 +101,12 @@ export interface Referral {
   etaArrivalAt?: string;
   /** 'road' = Location Service route in current traffic; 'estimate' = straight-line fallback. */
   etaSource?: 'road' | 'estimate';
+  /** Set by the watchdog while the transfer is silent for longer than its state allows. */
+  watch?: { code: string; level: 1 | 2; message: string; since: string };
+  /** After a reroute with an ambulance already on the road: the state to resume once a new bed is accepted. */
+  resumeState?: ReferralState;
+  /** Name of the saga execution currently driving this referral. */
+  sagaRun?: string;
   createdBy: string;
   createdAt: string;
   updatedAt: string;

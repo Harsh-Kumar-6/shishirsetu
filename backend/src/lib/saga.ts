@@ -14,12 +14,12 @@ export const OFFER_SECONDS = Number(process.env.OFFER_SECONDS ?? 180);
 export type OfferDecision = 'ACCEPT' | 'DECLINE' | 'SKIP' | 'CANCELLED';
 
 /** One execution per referral, named after it, so a retried create can't start a second saga. */
-export async function startSaga(refId: string): Promise<void> {
+export async function startSaga(refId: string, run = refId): Promise<void> {
   try {
     await sfn.send(
       new StartExecutionCommand({
         stateMachineArn: SAGA_ARN,
-        name: refId,
+        name: run,
         input: JSON.stringify({ refId, rounds: 0, offerSeconds: OFFER_SECONDS }),
       }),
     );
@@ -28,8 +28,8 @@ export async function startSaga(refId: string): Promise<void> {
   }
 }
 
-export async function stopSaga(refId: string, cause: string): Promise<void> {
-  const executionArn = `${SAGA_ARN.replace(':stateMachine:', ':execution:')}:${refId}`;
+export async function stopSaga(run: string, cause: string): Promise<void> {
+  const executionArn = `${SAGA_ARN.replace(':stateMachine:', ':execution:')}:${run}`;
   try {
     await sfn.send(new StopExecutionCommand({ executionArn, cause }));
   } catch (err) {

@@ -110,6 +110,16 @@ export function Desk({ hospitalId }: { hospitalId: string }) {
 
 function Wards({ hospital, onChanged }: { hospital: Hospital; onChanged: () => Promise<void> }) {
   const act = useAction();
+  const [walkIn, setWalkIn] = useState<{ ward: Ward; held: number } | null>(null);
+  const [bumped, setBumped] = useState<string | null>(null);
+
+  const admitAnyway = (ward: Ward) =>
+    act.run(`force:${ward}`, async () => {
+      const r = await api.capacity(hospital.id, { ward, occupiedDelta: 1, force: true });
+      setWalkIn(null);
+      setBumped(r.bumped ? `Walk-in admitted. ${r.bumped.patient.label} (${r.bumped.id}) is being rerouted to another hospital${r.bumped.ambulanceId ? `; ambulance ${r.bumped.ambulanceId} keeps going` : ''}.` : null);
+      await onChanged();
+    });
   const wards = WARDS.filter((w) => hospital.capacity[w]);
 
   const change = (ward: Ward, occupiedDelta: number, totalDelta: number) =>
@@ -117,6 +127,10 @@ function Wards({ hospital, onChanged }: { hospital: Hospital; onChanged: () => P
       try {
         await api.capacity(hospital.id, { ward, occupiedDelta, totalDelta });
       } catch (e) {
+        if (e instanceof ApiError && e.code === 'OVER_COMMIT' && occupiedDelta === 1 && Number(e.data.held) > 0) {
+          setWalkIn({ ward, held: Number(e.data.held) });
+          return;
+        }
         if (e instanceof ApiError && e.code === 'OVER_COMMIT') {
           throw new Error(
             `${ward}: no free bed left. ${e.data.held} bed${e.data.held === 1 ? ' is' : 's are'} held for incoming patients. ` +
@@ -131,6 +145,24 @@ function Wards({ hospital, onChanged }: { hospital: Hospital; onChanged: () => P
   return (
     <Section title={`Wards · ${hospital.name}`} aside={<BedLegend />}>
       <ErrorLine>{act.error}</ErrorLine>
+      {walkIn && (
+        <div className="mb-4 border-l-[3px] border-crit bg-crit/5 p-4 text-[13px]">
+          <p className="font-semibold text-crit">No free {walkIn.ward} bed: {walkIn.held} held for incoming referral{walkIn.held > 1 ? 's' : ''}.</p>
+          <p className="mt-1 text-ink-2">
+            Admit the walk-in anyway? The incoming patient furthest from arriving loses the bed and is rerouted to another
+            hospital automatically. Patients already at your door are never bumped.
+          </p>
+          <div className="mt-3 flex gap-2">
+            <Btn variant="danger" busy={act.busy === `force:${walkIn.ward}`} onClick={() => admitAnyway(walkIn.ward)}>Admit walk-in · reroute one</Btn>
+            <Btn variant="ghost" onClick={() => setWalkIn(null)}>Cancel</Btn>
+          </div>
+        </div>
+      )}
+      {bumped && (
+        <p className="mb-4 border-l-2 border-held px-3 py-2 text-[13px]">
+          {bumped} <button className="ml-2 text-action underline" onClick={() => setBumped(null)}>OK</button>
+        </p>
+      )}
       <table className="w-full text-[13px]">
         <thead>
           <tr className="text-left">

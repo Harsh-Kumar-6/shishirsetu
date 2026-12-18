@@ -38,6 +38,8 @@ export const CapacityChangeSchema = z
     ward: z.enum(WARDS),
     occupiedDelta: z.number().int().min(-20).max(20).default(0),
     totalDelta: z.number().int().min(-20).max(20).default(0),
+    /** Walk-in when every free bed is held: give it the hold furthest from arriving, reroute that referral. */
+    force: z.boolean().optional(),
   })
   .refine((v) => v.occupiedDelta !== 0 || v.totalDelta !== 0, 'Nothing to change');
 

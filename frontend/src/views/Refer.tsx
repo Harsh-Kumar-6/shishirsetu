@@ -248,6 +248,16 @@ export function Refer({ user }: { user: User }) {
               <div className="mt-5"><StateTrack state={live.state} /></div>
               {live.ambulanceId && !['HANDED_OVER', 'CANCELLED'].includes(live.state) && <Transport r={live} now={now} />}
 
+              {live.watch && (
+                <p className={cx('mt-4 border-l-2 px-3 py-1 text-[13px]', live.watch.level === 2 ? 'border-crit text-crit' : 'border-held')}>
+                  <b>Watchdog:</b> {live.watch.message}. The control room has been alerted.
+                </p>
+              )}
+              {live.resumeState && (
+                <p className="mt-4 border-l-2 border-held px-3 py-1 text-[13px]">
+                  <b>Rerouting:</b> the bed was given to a walk-in. Ambulance {live.ambulanceId} keeps going while a new hospital is found.
+                </p>
+              )}
               {live.state === 'MATCHING' && (
                 <p className="mt-5 flex items-center gap-2 text-[13px] text-ink-2">
                   <span className="pulse inline-block size-2 rounded-full bg-held" />
@@ -517,7 +527,14 @@ export function ReferralTable({ rows, names, onOpen, selected }: { rows: Referra
               <td className="py-2 pr-3">{r.patient.label}</td>
               <td className="py-2 pr-3">{names[r.fromHospitalId] ?? r.fromHospitalId}</td>
               <td className="py-2 pr-3">{r.toHospitalId ? names[r.toHospitalId] ?? r.toHospitalId : '—'}</td>
-              <td className={cx('py-2 pr-3 font-semibold', r.state === 'SOFT_HOLD' && 'text-held', r.state === 'HANDED_OVER' && 'text-free', r.state === 'ESCALATED' && 'text-crit')}>{STATE_LABEL[r.state]}</td>
+              <td className={cx('py-2 pr-3 font-semibold', r.state === 'SOFT_HOLD' && 'text-held', r.state === 'HANDED_OVER' && 'text-free', r.state === 'ESCALATED' && 'text-crit')}>
+                {STATE_LABEL[r.state]}
+                {r.watch && (
+                  <span className={cx('ml-2 px-1.5 py-0.5 text-[11px] font-semibold', r.watch.level === 2 ? 'bg-crit text-white' : 'text-held shadow-[inset_0_0_0_1px_var(--held)]')}>
+                    {r.watch.message}
+                  </span>
+                )}
+              </td>
               <td className="num py-2 text-ink-3">{ago(r.updatedAt, now)} ago</td>
             </tr>
           ))}

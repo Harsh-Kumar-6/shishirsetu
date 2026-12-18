@@ -213,3 +213,69 @@ export const minutesFromNow = (min: number) => addMin(new Date(), min);
 function hhmmIST(iso: string) {
   return new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' });
 }
+
+/**
+ * After a reroute: a new hospital accepted while the ambulance was already out. Keep the same unit,
+ * point it at the new destination: CONFIRMED -> resumeState (DISPATCHED or IN_TRANSIT), new ETAs.
+ */
+export async function resumeTransport(ref: Referral, from: Hospital, to: Hospital): Promise<boolean> {
+  const unit = ref.ambulanceId ? await getAmbulance(ref.ambulanceId) : null;
+  if (!unit || unit.refId !== ref.id || !ref.resumeState) return false;
+  const now = new Date();
+  const at = now.toISOString();
+  let etaPickupAt: string | undefined;
+  let arrivalMin: number;
+  let source: 'road' | 'estimate';
+  if (ref.resumeState === 'DISPATCHED') {
+    const [p, d] = await Promise.all([roadEta(unit, from), roadEta(from, to)]);
+    etaPickupAt = addMin(now, p.minutes);
+    arrivalMin = p.minutes + 5 + d.minutes;
+    source = p.source === 'road' && d.source === 'road' ? 'road' : 'estimate';
+  } else {
+    const d = await roadEta(unit, to);
+    arrivalMin = d.minutes;
+    source = d.source;
+  }
+  const etaArrivalAt = addMin(now, arrivalMin);
+  await withTxnRetry(() =>
+    ddb.send(
+      new TransactWriteCommand({
+        TransactItems: [
+          {
+            Update: {
+              TableName: TABLE,
+              Key: key.ref(ref.id),
+              UpdateExpression: `SET #state = :s, etaArrivalAt = :a, etaSource = :src, updatedAt = :at, GSI1SK = :g${etaPickupAt ? ', etaPickupAt = :p' : ''} REMOVE resumeState`,
+              ConditionExpression: '#state = :c',
+              ExpressionAttributeNames: { '#state': 'state' },
+              ExpressionAttributeValues: {
+                ':s': ref.resumeState, ':c': 'CONFIRMED', ':a': etaArrivalAt, ':src': source, ':at': at,
+                ':g': boardSortKey(ref.resumeState!, at), ...(etaPickupAt ? { ':p': etaPickupAt } : {}),
+              },
+            },
+          },
+          {
+            Update: {
+              TableName: TABLE,
+              Key: key.hold(ref.id),
+              UpdateExpression: 'SET expiresAt = :e',
+              ConditionExpression: '#status = :active',
+              ExpressionAttributeNames: { '#status': 'status' },
+              ExpressionAttributeValues: { ':e': addMin(now, arrivalMin + 15), ':active': 'ACTIVE' },
+            },
+          },
+          {
+            Put: {
+              TableName: TABLE,
+              Item: eventItem(ref.id, {
+                at, from: 'CONFIRMED', to: ref.resumeState!, by: 'saga',
+                detail: `unit ${unit.id} rerouted to ${to.id} · arrival ~${hhmmIST(etaArrivalAt)}`,
+              }),
+            },
+          },
+        ],
+      }),
+    ),
+  );
+  return true;
+}

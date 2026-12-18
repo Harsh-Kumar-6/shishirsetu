@@ -80,7 +80,7 @@ export const handler = router({
         throw new HttpError(409, 'BAD_STATE', `Referral is ${r.state}; cannot cancel`, { state: r.state });
       }
     }
-    await stopSaga(id, `cancelled by ${auth.username}`);
+    await stopSaga(ref.sagaRun ?? id, `cancelled by ${auth.username}`);
     if (ref.ambulanceId) await freeAmbulance(ref.ambulanceId, id);
     return getReferralDetail(id);
   },

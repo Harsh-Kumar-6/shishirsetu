@@ -80,7 +80,12 @@ export function Crew({ username }: { username: string }) {
           )}
 
           <ErrorLine>{act.error}</ErrorLine>
-          {next ? (
+          {['MATCHING', 'SOFT_HOLD', 'CONFIRMED', 'ESCALATED'].includes(ref.state) ? (
+            <p className="border-l-[3px] border-held bg-held/10 px-3 py-3 text-[15px]">
+              <b>Destination changed.</b> The bed was given to a walk-in; a new hospital is being found now.
+              Keep the patient stable; the new destination and route appear here in a moment.
+            </p>
+          ) : next ? (
             <Btn className="h-16 w-full text-lg" variant={next.to === 'ARRIVED' ? 'accept' : 'primary'} busy={!!act.busy}
               onClick={() => act.run('status', async () => {
                 await api.crewStatus(next.to);

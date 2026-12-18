@@ -84,12 +84,27 @@ export interface TriageResult {
   latencyMs: number;
 }
 
+export interface Alert {
+  id: string;
+  at: string;
+  severity: 'red' | 'amber';
+  kind: string;
+  title: string;
+  detail: string;
+  refId?: string;
+  hospitalId?: string;
+  ackBy?: string;
+  ackAt?: string;
+}
+
 export const api = {
+  alerts: () => call<{ alerts: Alert[] }>('GET', '/alerts'),
+  ackAlert: (id: string) => call<{ ok: boolean }>('POST', `/alerts/${id}/ack`),
   triage: (note: string) => call<TriageResult>('POST', '/triage', { note }),
   hospitals: () => call<{ hospitals: Hospital[]; at: string }>('GET', '/hospitals'),
   hospital: (id: string) => call<{ hospital: Hospital }>('GET', `/hospitals/${id}`),
-  capacity: (id: string, b: { ward: Ward; occupiedDelta?: number; totalDelta?: number }) =>
-    call<{ capacity: Capacity }>('POST', `/hospitals/${id}/capacity`, b),
+  capacity: (id: string, b: { ward: Ward; occupiedDelta?: number; totalDelta?: number; force?: boolean }) =>
+    call<{ capacity: Capacity; bumped?: Referral }>('POST', `/hospitals/${id}/capacity`, b),
   resources: (
     id: string,
     b: {
