@@ -9,8 +9,8 @@ import { BedLegend, BedStrip, Btn, Countdown, Empty, ErrorLine, PriorityTag, Sec
 const EN_ROUTE = ['CONFIRMED', 'DISPATCHED', 'PICKED_UP', 'IN_TRANSIT', 'ARRIVED'];
 
 export function Desk({ hospitalId }: { hospitalId: string }) {
-  const district = usePoll(() => api.hospitals(), 4000);
-  const refs = usePoll(() => api.referrals(), 3000);
+  const district = usePoll(() => api.hospitals(), 4000, [], (m) => m.t === 'hospital');
+  const refs = usePoll(() => api.referrals(), 3000, [], (m) => m.t === 'referral' && (m.to === hospitalId || m.prevTo === hospitalId || m.from === hospitalId));
   const act = useAction();
   const now = useNow(1000);
 

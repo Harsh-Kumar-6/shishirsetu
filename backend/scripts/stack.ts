@@ -15,6 +15,8 @@ export interface StackOutputs {
   UserPoolClientId: string;
   TableName: string;
   Region: string;
+  EventsHttp: string;
+  EventsRealtime: string;
 }
 
 export async function stackOutputs(): Promise<StackOutputs> {

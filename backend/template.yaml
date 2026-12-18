@@ -415,6 +415,129 @@ Resources:
           Done:
             Type: Succeed
 
+  # ---------- live push (section 10): table change -> Streams -> Pipes (filter) -> bus -> broadcaster -> AppSync Events
+  Bus:
+    Type: AWS::Events::EventBus
+    Properties:
+      Name: !Sub ${AWS::StackName}-bus
+
+  PipeRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: pipes.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition: { StringEquals: { aws:SourceAccount: !Ref AWS::AccountId } }
+      Policies:
+        - PolicyName: stream-to-bus
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:DescribeStream, dynamodb:GetRecords, dynamodb:GetShardIterator, dynamodb:ListStreams]
+                Resource: !GetAtt Table.StreamArn
+              - Effect: Allow
+                Action: [events:PutEvents]
+                Resource: !GetAtt Bus.Arn
+
+  TablePipe:
+    Type: AWS::Pipes::Pipe
+    Properties:
+      Name: !Sub ${AWS::StackName}-table-changes
+      RoleArn: !GetAtt PipeRole.Arn
+      Source: !GetAtt Table.StreamArn
+      SourceParameters:
+        DynamoDBStreamParameters:
+          StartingPosition: LATEST
+          BatchSize: 10
+          MaximumBatchingWindowInSeconds: 0 # deliver at once; screens care about latency, not batching
+        FilterCriteria:
+          Filters:
+            # hospital rows (capacity, departments, equipment, oxygen) and referral headers only
+            - Pattern: '{"dynamodb":{"Keys":{"PK":{"S":[{"prefix":"HOSP#"}]}}}}'
+            - Pattern: '{"dynamodb":{"Keys":{"PK":{"S":[{"prefix":"REF#"}]},"SK":{"S":["META"]}}}}'
+      Target: !GetAtt Bus.Arn
+      TargetParameters:
+        EventBridgeEventBusParameters:
+          Source: shishirsetu.table
+          DetailType: TableChange
+
+  EventsApi:
+    Type: AWS::AppSync::Api
+    Properties:
+      Name: !Sub ${AWS::StackName}-live
+      EventConfig:
+        AuthProviders:
+          - AuthType: API_KEY
+          - AuthType: AMAZON_COGNITO_USER_POOLS
+            CognitoConfig: { AwsRegion: !Ref AWS::Region, UserPoolId: !Ref UserPool }
+        ConnectionAuthModes: [{ AuthType: API_KEY }, { AuthType: AMAZON_COGNITO_USER_POOLS }]
+        DefaultPublishAuthModes: [{ AuthType: API_KEY }]               # only the broadcaster publishes
+        DefaultSubscribeAuthModes: [{ AuthType: AMAZON_COGNITO_USER_POOLS }] # only signed-in users listen
+
+  EventsNamespace:
+    Type: AWS::AppSync::ChannelNamespace
+    Properties:
+      ApiId: !GetAtt EventsApi.ApiId
+      Name: district
+
+  EventsPublishKey:
+    Type: AWS::AppSync::ApiKey
+    Properties:
+      ApiId: !GetAtt EventsApi.ApiId
+      Description: broadcaster Lambda only (server side)
+      Expires: 1823500000 # ~300 days; the default is 7
+
+  BroadcastFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: broadcast.handler
+      CodeUri: .
+      Timeout: 10
+      Environment:
+        Variables:
+          EVENTS_HTTP: !GetAtt EventsApi.Dns.Http
+          EVENTS_KEY: !GetAtt EventsPublishKey.ApiKey
+      Events:
+        Changes:
+          Type: EventBridgeRule
+          Properties:
+            EventBusName: !Ref Bus
+            Pattern: { source: [shishirsetu.table] }
+            RetryPolicy: { MaximumRetryAttempts: 2, MaximumEventAgeInSeconds: 60 }
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties: { Minify: true, Target: es2022, Sourcemap: true, EntryPoints: [src/handlers/broadcast.ts] }
+
+  # ---------- web hosting (Amplify, manual deploys from `npm run deploy:web`, no Git connection needed)
+  WebApp:
+    Type: AWS::Amplify::App
+    Properties:
+      Name: !Sub ${AWS::StackName}-web
+      Platform: WEB
+      CustomHeaders: |
+        customHeaders:
+          - pattern: '**'
+            headers:
+              - key: Strict-Transport-Security
+                value: max-age=31536000; includeSubDomains
+              - key: X-Content-Type-Options
+                value: nosniff
+              - key: X-Frame-Options
+                value: DENY
+              - key: Referrer-Policy
+                value: same-origin
+
+  WebBranch:
+    Type: AWS::Amplify::Branch
+    Properties:
+      AppId: !GetAtt WebApp.AppId
+      BranchName: main
+      Stage: PRODUCTION
+
 Outputs:
   ApiUrl:
     Value: !Sub https://${Api}.execute-api.${AWS::Region}.amazonaws.com
@@ -428,3 +551,11 @@ Outputs:
     Value: !Ref AWS::Region
   SagaArn:
     Value: !Ref Saga
+  EventsHttp:
+    Value: !GetAtt EventsApi.Dns.Http
+  EventsRealtime:
+    Value: !GetAtt EventsApi.Dns.Realtime
+  WebAppId:
+    Value: !GetAtt WebApp.AppId
+  WebUrl:
+    Value: !Sub https://main.${WebApp.DefaultDomain}

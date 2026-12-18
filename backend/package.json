@@ -13,7 +13,9 @@
     "race": "tsx scripts/race.ts",
     "build": "sam build",
     "deploy": "sam build && sam deploy",
-    "smoke": "tsx scripts/smoke.ts"
+    "smoke": "tsx scripts/smoke.ts",
+    "live-check": "tsx scripts/live-check.ts",
+    "deploy:web": "bash scripts/deploy-web.sh"
   },
   "keywords": [],
   "author": "",

@@ -8,8 +8,8 @@ import { BedLegend, ErrorLine, Section } from '../components/ui';
 import { ReferralTable } from './Refer';
 
 export function Control() {
-  const district = usePoll(() => api.hospitals(), 4000);
-  const refs = usePoll(() => api.referrals(), 3000);
+  const district = usePoll(() => api.hospitals(), 4000, [], (m) => m.t === 'hospital');
+  const refs = usePoll(() => api.referrals(), 3000, [], (m) => m.t === 'referral');
   const [focusWard, setFocusWard] = useState<Ward>('PICU');
   const hospitals = district.data?.hospitals ?? [];
   const referrals = refs.data?.referrals ?? [];

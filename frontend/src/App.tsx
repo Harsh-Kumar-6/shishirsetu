@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { getSession, onSession, signOut, type Session, type User } from './lib/auth';
 import { clock, cx } from './lib/format';
 import { useNow } from './lib/hooks';
+import { useLiveStatus } from './lib/live';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Wordmark } from './components/ui';
 import { Control } from './views/Control';
@@ -48,6 +49,7 @@ function Shell({ user }: { user: User }) {
   const [tab, setTab] = useState<Tab>(tabs[0].id);
   const [theme, setTheme] = useState<Theme>(themeFor(user));
   const now = useNow(1000);
+  const live = useLiveStatus();
   const role = user.roles.includes('ControlRoom') ? 'ControlRoom' : user.roles[0];
 
   function toggleTheme() {
@@ -75,6 +77,10 @@ function Shell({ user }: { user: User }) {
             ))}
           </nav>
           <div className="ml-auto flex items-center gap-5 text-[13px]">
+            <span className="label flex items-center gap-1.5" title={live === 'live' ? 'Live updates connected' : 'Live updates offline; refreshing every few seconds'}>
+              <span className={cx('size-2 rounded-full', live === 'live' ? 'bg-free' : live === 'connecting' ? 'bg-held' : 'bg-ink-3')} />
+              {live === 'live' ? 'Live' : live === 'connecting' ? 'Connecting' : 'Polling'}
+            </span>
             <span className="num hidden text-ink-2 sm:inline" aria-label="Local time">{clock(now)}</span>
             <span className="text-ink-2">
               <span className="num text-ink">{user.username}</span>

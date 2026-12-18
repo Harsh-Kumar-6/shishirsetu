@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { onLive, useLiveStatus, type LiveMessage } from './live';
 
 /**
- * Polls fn every `ms` while the tab is visible. Live push (AppSync Events) replaces this on Saturday;
- * screens only call refresh() after their own writes, so the swap won't touch them.
+ * Keeps data fresh: re-fetches when a live signal matching `live` arrives (AppSync Events),
+ * and polls every `ms` as a safety net (every 30 s while the live socket is connected).
  */
-export function usePoll<T>(fn: () => Promise<T>, ms: number, deps: unknown[] = []) {
+export function usePoll<T>(fn: () => Promise<T>, ms: number, deps: unknown[] = [], live?: (m: LiveMessage) => boolean) {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<Error | null>(null);
   const fnRef = useRef(fn);
@@ -24,12 +25,40 @@ export function usePoll<T>(fn: () => Promise<T>, ms: number, deps: unknown[] = [
     }
   }, []);
 
+  // Showing something else now (e.g. another referral): drop the old data, don't flash it.
+  const depsKey = JSON.stringify(deps);
+  const firstDeps = useRef(depsKey);
   useEffect(() => {
-    setData(null);
+    if (firstDeps.current !== depsKey) {
+      firstDeps.current = depsKey;
+      setData(null);
+    }
+  }, [depsKey]);
+
+  const liveStatus = useLiveStatus();
+  const every = live && liveStatus === 'live' ? Math.max(ms, 30_000) : ms;
+  const liveRef = useRef(live);
+  liveRef.current = live;
+
+  useEffect(() => {
+    if (!liveRef.current) return;
+    let t: ReturnType<typeof setTimeout> | null = null;
+    const off = onLive((m) => {
+      if (!liveRef.current?.(m)) return;
+      if (t) clearTimeout(t);
+      t = setTimeout(refresh, 150); // collapse bursts (one transaction = several signals)
+    });
+    return () => {
+      off();
+      if (t) clearTimeout(t);
+    };
+  }, [refresh]);
+
+  useEffect(() => {
     refresh();
     const t = setInterval(() => {
       if (document.visibilityState === 'visible') refresh();
-    }, ms);
+    }, every);
     const onVis = () => document.visibilityState === 'visible' && refresh();
     document.addEventListener('visibilitychange', onVis);
     return () => {
@@ -37,7 +66,7 @@ export function usePoll<T>(fn: () => Promise<T>, ms: number, deps: unknown[] = [
       document.removeEventListener('visibilitychange', onVis);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ms, refresh, ...deps]);
+  }, [every, refresh, ...deps]);
 
   return { data, error, refresh };
 }

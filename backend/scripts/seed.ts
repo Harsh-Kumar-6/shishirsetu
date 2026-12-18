@@ -156,6 +156,8 @@ async function main() {
     `VITE_REGION=${out.Region}`,
     `VITE_USER_POOL_ID=${out.UserPoolId}`,
     `VITE_USER_POOL_CLIENT_ID=${out.UserPoolClientId}`,
+    `VITE_EVENTS_HTTP=${out.EventsHttp}`,
+    `VITE_EVENTS_REALTIME=${out.EventsRealtime}`,
   ].join('\n');
   writeFileSync(resolve(import.meta.dirname, '../../frontend/.env.local'), env + '\n');
 

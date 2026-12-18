@@ -54,8 +54,8 @@ export function Refer({ user }: { user: User }) {
     () => Object.fromEntries((district.data?.hospitals ?? []).map((h) => [h.id, h.name])),
     [district.data],
   );
-  const mine = usePoll(() => api.referrals(), 4000);
-  const detail = usePoll(() => (current ? api.referral(current.id) : Promise.resolve(null)), 2000, [current?.id]);
+  const mine = usePoll(() => api.referrals(), 4000, [], (m) => m.t === 'referral');
+  const detail = usePoll(() => (current ? api.referral(current.id) : Promise.resolve(null)), 2000, [current?.id], (m) => m.t === 'referral' && m.id === current?.id);
   const live = detail.data?.referral ?? current;
   const fromId = isControl ? f.from : user.hospitalId ?? '';
 
