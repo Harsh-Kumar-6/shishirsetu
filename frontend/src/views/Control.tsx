@@ -1,7 +1,7 @@
 // District control room: the whole district on one screen. Night-shift theme by default.
-import { useMemo, useState } from 'react';
+import { Fragment, useMemo, useState, type FormEvent } from 'react';
 import { WARDS, type Ambulance, type Hospital, type Referral, type Ward } from '@shared/types';
-import { api, type Alert, type Forecast } from '../lib/api';
+import { api, type Alert, type CopilotAnswer, type Forecast } from '../lib/api';
 import { ago, cx, hhmm, isActive } from '../lib/format';
 import { useAction, useNow, usePoll } from '../lib/hooks';
 import { BedLegend, Btn, ErrorLine, Section } from '../components/ui';
@@ -14,6 +14,7 @@ export function Control() {
   const alerts = usePoll(() => api.alerts(), 8000, [], (m) => m.t === 'alert');
   const ambulances = amb.data?.ambulances ?? [];
   const [focusWard, setFocusWard] = useState<Ward>('PICU');
+  const [highlight, setHighlight] = useState<CopilotAnswer['highlights'] | null>(null);
   const hospitals = district.data?.hospitals ?? [];
   const referrals = refs.data?.referrals ?? [];
   const names = useMemo(() => Object.fromEntries(hospitals.map((h) => [h.id, h.name])), [hospitals]);
@@ -49,6 +50,8 @@ export function Control() {
       </div>
 
       <AlertsPanel alerts={alerts.data?.alerts ?? []} onAck={alerts.refresh} />
+
+      <Copilot onHighlight={setHighlight} />
 
       {escalated.length > 0 && (
         <div className="border-l-[3px] border-crit bg-crit/5 px-4 py-3">
@@ -86,7 +89,7 @@ export function Control() {
             </span>
           }
         >
-          <DistrictPlot hospitals={hospitals} referrals={active} ward={focusWard} ambulances={ambulances} />
+          <DistrictPlot hospitals={hospitals} referrals={active} ward={focusWard} ambulances={ambulances} highlight={highlight} />
         </Section>
 
         <Section title="Capacity by hospital" aside={<BedLegend />}>
@@ -116,7 +119,7 @@ function Metric({ label, children, warn }: { label: string; children: React.Reac
  * Schematic plot of the district from lat/lng (not a road map). Each hospital is a square sized by
  * its beds in the chosen ward; lines are live transfers (dashed saffron = offered, solid = accepted).
  */
-function DistrictPlot({ hospitals, referrals, ward, ambulances }: { hospitals: Hospital[]; referrals: Referral[]; ward: Ward; ambulances: Ambulance[] }) {
+function DistrictPlot({ hospitals, referrals, ward, ambulances, highlight }: { hospitals: Hospital[]; referrals: Referral[]; ward: Ward; ambulances: Ambulance[]; highlight: CopilotAnswer['highlights'] | null }) {
   if (!hospitals.length) return <div className="aspect-[4/3] bg-sheet" />;
   const W = 640;
   const H = 440;
@@ -155,8 +158,10 @@ function DistrictPlot({ hospitals, referrals, ward, ambulances }: { hospitals: H
           const full = c && c.available === 0;
           const cx_ = x(h.lng);
           const cy_ = y(h.lat);
+          const lit = highlight?.hospitalIds.includes(h.id);
           return (
             <g key={h.id}>
+              {lit && <rect x={cx_ - size / 2 - 7} y={cy_ - size / 2 - 7} width={size + 14} height={size + 14} fill="none" stroke="var(--action)" strokeWidth={2.5} strokeDasharray="4 3" />}
               <rect x={cx_ - size / 2} y={cy_ - size / 2} width={size} height={size}
                 fill={!c ? 'var(--paper)' : full ? 'var(--crit)' : 'var(--free)'}
                 fillOpacity={!c ? 1 : full ? 0.9 : 0.25 + 0.75 * Math.min(1, c.available / Math.max(1, c.total * 0.5))}
@@ -178,6 +183,7 @@ function DistrictPlot({ hospitals, referrals, ward, ambulances }: { hospitals: H
           const ay = y(Math.min(maxLat, Math.max(minLat, a.lat)));
           return (
             <g key={a.id} transform={`translate(${ax} ${ay})`}>
+              {highlight?.ambulanceIds.includes(a.id) && <circle r={12} fill="none" stroke="var(--action)" strokeWidth={2} />}
               <title>{`Ambulance ${a.id} (${a.unitType}) · ${busy ? a.status.replace('_', ' ') : 'free'}`}</title>
               <rect x={-5} y={-5} width={10} height={10} transform="rotate(45)"
                 fill={busy ? 'var(--action)' : 'var(--sheet)'} stroke={busy ? 'var(--action)' : 'var(--ink-3)'} strokeWidth={1.5} />
@@ -396,6 +402,85 @@ function SurgeOutlook({ hospitals }: { hospitals: Hospital[] }) {
           </div>
         </div>
       )}
+    </Section>
+  );
+}
+
+const SUGGESTIONS = [
+  'Where can a ventilated child from Civil Hospital A go within 30 minutes?',
+  'Which critical-care wards fill up first tonight?',
+  'Is any transfer at risk right now?',
+  'Which free ambulance is closest to Civil Hospital A?',
+];
+
+/** **bold** only: the copilot's answers are short plain text. */
+function Rich({ text }: { text: string }) {
+  return <>{text.split(/(\*\*[^*]+\*\*)/g).map((p, i) => (p.startsWith('**') ? <b key={i}>{p.slice(2, -2)}</b> : <Fragment key={i}>{p}</Fragment>))}</>;
+}
+
+/** Section 13: ask the board in plain language. Read-only answers from live data; the map highlights them. */
+function Copilot({ onHighlight }: { onHighlight: (h: CopilotAnswer['highlights'] | null) => void }) {
+  const [q, setQ] = useState('');
+  const [turns, setTurns] = useState<{ q: string; a?: CopilotAnswer; error?: string }[]>([]);
+  const act = useAction();
+
+  function ask(question: string, e?: FormEvent) {
+    e?.preventDefault();
+    const text = question.trim();
+    if (text.length < 3 || act.busy) return;
+    setQ('');
+    const history = turns.filter((t) => t.a).slice(-3).flatMap((t) => [
+      { role: 'user' as const, text: t.q },
+      { role: 'assistant' as const, text: t.a!.answer },
+    ]);
+    setTurns((ts) => [...ts, { q: text }]);
+    act.run('ask', async () => {
+      try {
+        const a = await api.copilot(text, history);
+        setTurns((ts) => ts.map((t, i) => (i === ts.length - 1 ? { ...t, a } : t)));
+        onHighlight(a.highlights.hospitalIds.length || a.highlights.ambulanceIds.length ? a.highlights : null);
+      } catch (err) {
+        setTurns((ts) => ts.map((t, i) => (i === ts.length - 1 ? { ...t, error: (err as Error).message } : t)));
+      }
+    });
+  }
+
+  return (
+    <Section title="Ask the board" aside="read-only · answers from live data · Amazon Nova">
+      <div className="space-y-3">
+        {turns.slice(-3).map((t, i) => (
+          <div key={i} className="text-[13px]">
+            <p className="font-semibold text-ink-2">› {t.q}</p>
+            {t.a ? (
+              <div className="mt-1 border-l-[3px] border-action pl-3">
+                <p className="text-[14px] leading-relaxed"><Rich text={t.a.answer} /></p>
+                <p className="mt-1 text-[11px] text-ink-3">
+                  checked: {t.a.tools.map((x) => x.summary).join(' · ') || 'nothing (answered from the rules)'} · {(t.a.latencyMs / 1000).toFixed(1)} s
+                  {t.a.highlights.hospitalIds.length > 0 && ' · highlighted on the map'}
+                </p>
+              </div>
+            ) : t.error ? (
+              <p className="mt-1 text-crit">{t.error}</p>
+            ) : (
+              <p className="mt-1 flex items-center gap-2 text-ink-3"><span className="pulse inline-block size-2 rounded-full bg-action" /> checking live data…</p>
+            )}
+          </div>
+        ))}
+        <form onSubmit={(e) => ask(q, e)} className="flex gap-2">
+          <input className="flex-1" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Ask about beds, transfers, ambulances or tonight's surge…" maxLength={500} />
+          <Btn type="submit" busy={act.busy === 'ask'} disabled={q.trim().length < 3}>Ask</Btn>
+          {turns.length > 0 && <Btn type="button" variant="ghost" onClick={() => { setTurns([]); onHighlight(null); }}>Clear</Btn>}
+        </form>
+        {turns.length === 0 && (
+          <div className="flex flex-wrap gap-2">
+            {SUGGESTIONS.map((x) => (
+              <button key={x} onClick={() => ask(x)} className="px-2.5 py-1 text-left text-[12px] text-ink-2 shadow-[inset_0_0_0_1px_var(--rule)] hover:text-ink hover:shadow-[inset_0_0_0_1px_var(--ink)]">
+                {x}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
     </Section>
   );
 }

@@ -17,7 +17,8 @@
     "live-check": "tsx scripts/live-check.ts",
     "deploy:web": "bash scripts/deploy-web.sh",
     "drive": "tsx scripts/drive.ts",
-    "triage-eval": "tsx scripts/triage-eval.ts"
+    "triage-eval": "tsx scripts/triage-eval.ts",
+    "copilot-eval": "tsx scripts/copilot-eval.ts"
   },
   "keywords": [],
   "author": "",

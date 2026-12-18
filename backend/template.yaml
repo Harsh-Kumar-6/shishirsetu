@@ -260,6 +260,31 @@ Resources:
       BuildMethod: esbuild
       BuildProperties: { Minify: true, Target: es2022, Sourcemap: true, EntryPoints: [src/handlers/triage.ts] }
 
+  CopilotFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: copilot.handler
+      CodeUri: .
+      Timeout: 28 # HTTP API gives up at 30 s
+      MemorySize: 1024
+      Environment: { Variables: { COPILOT_MODEL: us.amazon.nova-2-lite-v1:0 } }
+      Policies:
+        - DynamoDBReadPolicy: { TableName: !Ref Table }
+        - Statement:
+            - Effect: Allow
+              Action: [bedrock:InvokeModel]
+              Resource:
+                - !Sub arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/us.amazon.nova-2-lite-v1:0
+                - arn:aws:bedrock:*::foundation-model/amazon.nova-2-lite-v1:0
+            - Effect: Allow
+              Action: [geo-routes:CalculateRoutes]
+              Resource: !Sub arn:aws:geo-routes:${AWS::Region}::provider/default
+      Events:
+        Ask: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: /copilot } }
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties: { Minify: true, Target: es2022, Sourcemap: true, EntryPoints: [src/handlers/copilot.ts] }
+
   # ---------- referral saga (section 06): match -> hold -> offer -> next hospital on decline / timeout
   SagaFunction:
     Type: AWS::Serverless::Function

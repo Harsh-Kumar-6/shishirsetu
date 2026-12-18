@@ -126,7 +126,17 @@ export interface Forecast {
   fillingNext: { hospitalId: string; ward: Needs['ward']; h6: number }[];
 }
 
+export interface CopilotAnswer {
+  answer: string;
+  highlights: { hospitalIds: string[]; ambulanceIds: string[] };
+  tools: { name: string; summary: string }[];
+  latencyMs: number;
+  model: string;
+}
+
 export const api = {
+  copilot: (question: string, history: { role: 'user' | 'assistant'; text: string }[]) =>
+    call<CopilotAnswer>('POST', '/copilot', { question, history }),
   forecast: () => call<{ forecast: Forecast | null }>('GET', '/forecast'),
   runForecast: (whatIf?: { aqi: number; nightMinC: number }) =>
     call<{ forecast: Forecast }>('POST', '/forecast/run', whatIf ? { whatIf } : undefined),
