@@ -1,6 +1,6 @@
-import { GetCommand, PutCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
+import { GetCommand, PutCommand, QueryCommand, TransactWriteCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import type { Hold, Referral, ReferralEvent, ReferralState } from '../shared/types';
-import { ddb, gsi, key, TABLE } from './ddb';
+import { ddb, gsi, key, TABLE, withTxnRetry } from './ddb';
 import { HttpError } from './http';
 
 type Item = Record<string, any>;
@@ -27,6 +27,8 @@ export function toReferral(it: Item): Referral {
     fromHospitalId: it.fromHospitalId,
     toHospitalId: it.toHospitalId,
     holdAttempt: it.holdAttempt ?? 0,
+    excluded: it.excluded ?? [],
+    preferredHospitalId: it.preferredHospitalId,
     createdBy: it.createdBy,
     createdAt: it.createdAt,
     updatedAt: it.updatedAt,
@@ -110,4 +112,72 @@ export async function listReferrals(hospitalId: string | null, limit = 200): Pro
     .filter((r) => !hospitalId || r.fromHospitalId === hospitalId || r.toHospitalId === hospitalId)
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
     .slice(0, limit);
+}
+
+/** Offer task token is server-only: never returned to clients. */
+export async function getOfferToken(id: string): Promise<string | undefined> {
+  const out = await ddb.send(
+    new GetCommand({ TableName: TABLE, Key: key.ref(id), ConsistentRead: true, ProjectionExpression: 'offerToken' }),
+  );
+  return out.Item?.offerToken;
+}
+
+/** Saga stores the token for the offer it is waiting on, only if the offer is still open. */
+export async function storeOfferToken(id: string, hospitalId: string, token: string): Promise<boolean> {
+  try {
+    await ddb.send(
+      new UpdateCommand({
+        TableName: TABLE,
+        Key: key.ref(id),
+        UpdateExpression: 'SET offerToken = :t',
+        ConditionExpression: '#state = :soft AND toHospitalId = :h',
+        ExpressionAttributeNames: { '#state': 'state' },
+        ExpressionAttributeValues: { ':t': token, ':soft': 'SOFT_HOLD', ':h': hospitalId },
+      }),
+    );
+    return true;
+  } catch (err) {
+    if ((err as Error).name === 'ConditionalCheckFailedException') return false;
+    throw err;
+  }
+}
+
+/**
+ * State change for a referral that holds no bed (MATCHING <-> ESCALATED, -> CANCELLED).
+ * Returns false if the referral was no longer in `from` (someone else moved it first).
+ */
+export async function transitionState(
+  id: string,
+  from: ReferralState,
+  to: ReferralState,
+  by: string,
+  detail: string,
+): Promise<boolean> {
+  const at = new Date().toISOString();
+  try {
+    await withTxnRetry(() =>
+      ddb.send(
+        new TransactWriteCommand({
+          TransactItems: [
+            {
+              Update: {
+                TableName: TABLE,
+                Key: key.ref(id),
+                UpdateExpression: 'SET #state = :to, updatedAt = :at, GSI1SK = :g',
+                ConditionExpression: '#state = :from',
+                ExpressionAttributeNames: { '#state': 'state' },
+                ExpressionAttributeValues: { ':to': to, ':from': from, ':at': at, ':g': boardSortKey(to, at) },
+              },
+            },
+            { Put: { TableName: TABLE, Item: eventItem(id, { at, from, to, by, detail }) } },
+          ],
+        }),
+      ),
+    );
+    return true;
+  } catch (err) {
+    const reasons = (err as { CancellationReasons?: { Code?: string }[] }).CancellationReasons;
+    if (reasons?.[0]?.Code === 'ConditionalCheckFailed') return false;
+    throw err;
+  }
 }

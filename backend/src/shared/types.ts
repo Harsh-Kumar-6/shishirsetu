@@ -91,6 +91,10 @@ export interface Referral {
   fromHospitalId: string;
   toHospitalId?: string;
   holdAttempt: number;
+  /** Hospitals that declined or let the offer expire; the saga never offers them again. */
+  excluded?: string[];
+  /** Hospital the doctor picked; the saga tries it first if it is still eligible. */
+  preferredHospitalId?: string;
   createdBy: string;
   createdAt: string;
   updatedAt: string;

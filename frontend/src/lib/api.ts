@@ -46,7 +46,6 @@ export interface ReferralDetail {
   hold: Hold | null;
 }
 
-export type HoldResult = { won: true; hold: Hold; replay: boolean } | { won: false; reason: 'NO_BED' };
 
 export const api = {
   hospitals: () => call<{ hospitals: Hospital[]; at: string }>('GET', '/hospitals'),
@@ -63,14 +62,13 @@ export const api = {
   ) => call<{ hospital: Hospital }>('POST', `/hospitals/${id}/resources`, b),
   match: (needs: Needs, priority: Priority, fromHospitalId?: string) =>
     call<MatchResult>('POST', '/match', { needs, priority, fromHospitalId }),
-  createReferral: (b: { priority: Priority; needs: Needs; patient: Patient; fromHospitalId?: string }) =>
+  createReferral: (b: { priority: Priority; needs: Needs; patient: Patient; fromHospitalId?: string; preferredHospitalId?: string }) =>
     call<{ referral: Referral }>('POST', '/referrals', b),
   referrals: () => call<{ referrals: Referral[] }>('GET', '/referrals'),
   referral: (id: string) => call<ReferralDetail>('GET', `/referrals/${id}`),
-  hold: (id: string, hospitalId: string, attempt: number) =>
-    call<HoldResult>('POST', `/referrals/${id}/hold`, { hospitalId, attempt }),
   accept: (id: string) => call<ReferralDetail>('POST', `/referrals/${id}/accept`),
   decline: (id: string) => call<ReferralDetail>('POST', `/referrals/${id}/decline`),
-  release: (id: string, reason: string) => call<{ released: boolean }>('POST', `/referrals/${id}/release`, { reason }),
+  skip: (id: string) => call<ReferralDetail>('POST', `/referrals/${id}/skip`),
+  cancel: (id: string) => call<ReferralDetail>('POST', `/referrals/${id}/cancel`),
   handover: (id: string) => call<ReferralDetail>('POST', `/referrals/${id}/handover`),
 };

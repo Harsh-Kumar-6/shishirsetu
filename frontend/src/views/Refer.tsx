@@ -47,7 +47,6 @@ export function Refer({ user }: { user: User }) {
   const [f, setF] = useState<Form>(BLANK);
   const [match, setMatch] = useState<MatchResult | null>(null);
   const [current, setCurrent] = useState<Referral | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
   const act = useAction();
 
   const district = usePoll(() => api.hospitals(), 15000);
@@ -65,85 +64,59 @@ export function Refer({ user }: { user: User }) {
 
   function findBeds(e?: FormEvent) {
     e?.preventDefault();
-    setNotice(null);
     act.run('match', async () => {
       if (!fromId) throw new Error('Choose the hospital the patient is at');
       setMatch(await api.match(needs, f.priority, fromId));
     });
   }
 
-  function hold(first: Candidate) {
-    act.run('hold', async () => {
+  /** Create the referral; the saga holds the bed (trying the doctor's pick first) and runs the offer cascade. */
+  function refer(pick: Candidate) {
+    act.run('refer', async () => {
       if (!f.label.trim()) throw new Error('Describe the patient first (e.g. “Child, 4 y, wheeze”)');
-      let ref = live;
-      if (!ref) {
-        const num = (s: string) => (s.trim() === '' ? undefined : Number(s));
-        ref = (
-          await api.createReferral({
-            priority: f.priority,
-            needs,
-            fromHospitalId: isControl ? fromId : undefined,
-            patient: {
-              label: f.label.trim(),
-              ageYears: num(f.age),
-              sex: f.sex || undefined,
-              spo2: num(f.spo2),
-              rr: num(f.rr),
-              notes: f.notes.trim() || undefined,
-            },
-          })
-        ).referral;
-        setCurrent(ref);
-      }
-      let attempt = ref.holdAttempt + 1;
-      let target = first;
-      for (let tries = 0; tries < 4; tries++) {
-        const r = await api.hold(ref.id, target.hospitalId, attempt);
-        if (r.won) {
-          await Promise.all([detail.refresh(), mine.refresh()]);
-          return;
-        }
-        // Lost the race: another referral took that bed a moment ago. Re-rank and take the next one.
-        const fresh = await api.match(needs, f.priority, fromId);
-        setMatch(fresh);
-        const next = fresh.candidates.find((c) => c.hospitalId !== target.hospitalId);
-        if (!next) {
-          setNotice(`The last bed at ${target.name} went to another referral, and no other hospital has a free ${f.ward} bed. Escalate to the control room.`);
-          return;
-        }
-        setNotice(`The bed at ${target.name} went to another referral a moment ago. Holding ${next.name} instead.`);
-        target = next;
-        attempt++;
-      }
+      const num = (s: string) => (s.trim() === '' ? undefined : Number(s));
+      const { referral } = await api.createReferral({
+        priority: f.priority,
+        needs,
+        fromHospitalId: isControl ? fromId : undefined,
+        preferredHospitalId: pick.hospitalId,
+        patient: {
+          label: f.label.trim(),
+          ageYears: num(f.age),
+          sex: f.sex || undefined,
+          spo2: num(f.spo2),
+          rr: num(f.rr),
+          notes: f.notes.trim() || undefined,
+        },
+      });
+      setCurrent(referral);
+      await mine.refresh();
     });
   }
 
-  function cancelOffer() {
-    if (!live) return;
-    act.run('release', async () => {
-      await api.release(live.id, 'withdrawn by referring hospital');
-      await Promise.all([detail.refresh(), mine.refresh()]);
-      setMatch(await api.match(live.needs, live.priority, live.fromHospitalId));
-    });
-  }
+  const after = (fn: () => Promise<unknown>) => async () => {
+    await fn();
+    await Promise.all([detail.refresh(), mine.refresh()]);
+  };
+  const skip = () => live && act.run('skip', after(() => api.skip(live.id)));
+  const cancel = () => live && act.run('cancel', after(() => api.cancel(live.id)));
 
   function startNew() {
     setF(BLANK);
     setMatch(null);
     setCurrent(null);
-    setNotice(null);
     act.setError(null);
   }
 
   function open(r: Referral) {
     setCurrent(r);
     setMatch(null);
-    setNotice(null);
     setF((p) => ({ ...p, ward: r.needs.ward, equipment: r.needs.equipment, department: r.needs.department ?? '', priority: r.priority, label: r.patient.label, from: r.fromHospitalId }));
   }
 
-  const canHold = !live || live.state === 'MATCHING';
   const lockedForm = !!live;
+  const open_ = live && !['HANDED_OVER', 'CANCELLED'].includes(live.state);
+  const excluded = live?.excluded ?? [];
 
   return (
     <div className="space-y-12">
@@ -202,18 +175,14 @@ export function Refer({ user }: { user: User }) {
                 <p className="mt-1 text-xs text-ink-3">{PRIORITY_HELP[f.priority]}</p>
               </div>
             </fieldset>
-            {(!live || live.state === 'MATCHING') && (
-              <Btn type="submit" busy={act.busy === 'match'}>{match ? 'Refresh beds' : 'Find beds'}</Btn>
-            )}
+            {!live && <Btn type="submit" busy={act.busy === 'match'}>{match ? 'Refresh beds' : 'Find beds'}</Btn>}
           </form>
         </Section>
 
         {/* ---------- beds + tracking */}
         <div className="space-y-10">
           <ErrorLine>{act.error}</ErrorLine>
-          {notice && <p className="border-l-2 border-held bg-held/10 px-3 py-2 text-[13px]">{notice}</p>}
-
-          {live && live.state !== 'MATCHING' && (
+          {live && (
             <Section title="Transfer" aside={<span className="num">{live.id}</span>}>
               <div className="flex items-start justify-between gap-6">
                 <div className="min-w-0 flex-1">
@@ -221,33 +190,53 @@ export function Refer({ user }: { user: User }) {
                     <PriorityTag p={live.priority} /> <span className="ml-1 font-semibold">{live.patient.label}</span>
                   </p>
                   <p className="mt-1 text-[13px] text-ink-2">
-                    {names[live.fromHospitalId] ?? live.fromHospitalId} → <b>{live.toHospitalId ? names[live.toHospitalId] ?? live.toHospitalId : '—'}</b>
+                    {names[live.fromHospitalId] ?? live.fromHospitalId} →{' '}
+                    <b>{live.toHospitalId ? names[live.toHospitalId] ?? live.toHospitalId : live.state === 'MATCHING' ? 'finding…' : '—'}</b>
                   </p>
                 </div>
                 {live.state === 'SOFT_HOLD' && detail.data?.hold && <Countdown until={detail.data.hold.expiresAt} />}
               </div>
               <div className="mt-5"><StateTrack state={live.state} /></div>
+
+              {live.state === 'MATCHING' && (
+                <p className="mt-5 flex items-center gap-2 text-[13px] text-ink-2">
+                  <span className="pulse inline-block size-2 rounded-full bg-held" />
+                  Holding the best free bed and offering it. If a hospital declines or doesn't answer in 3 minutes, the next one is offered automatically.
+                </p>
+              )}
               {live.state === 'SOFT_HOLD' && (
-                <div className="mt-5 flex items-center gap-4">
-                  <p className="text-[13px] text-ink-2">Bed held. Waiting for {names[live.toHospitalId ?? ''] ?? 'the hospital'} to accept.</p>
-                  <Btn variant="danger" busy={act.busy === 'release'} onClick={cancelOffer}>Withdraw offer</Btn>
+                <p className="mt-5 text-[13px] text-ink-2">
+                  Bed held at {names[live.toHospitalId ?? ''] ?? 'the hospital'}. Waiting for them to accept; if they don't, the next hospital is offered automatically.
+                </p>
+              )}
+              {live.state === 'ESCALATED' && (
+                <p className="mt-5 border-l-2 border-crit px-3 py-1 text-[13px]">
+                  <b className="text-crit">No hospital can take this patient right now.</b> The control room has been alerted; matching retries every minute as beds free up.
+                </p>
+              )}
+              {excluded.length > 0 && (
+                <p className="mt-3 text-xs text-ink-3">
+                  Won't be offered again (declined or no answer): {excluded.map((h) => names[h] ?? h).join(', ')}
+                </p>
+              )}
+              {open_ && (
+                <div className="mt-5 flex flex-wrap gap-2">
+                  {live.state === 'SOFT_HOLD' && (
+                    <Btn variant="ghost" busy={act.busy === 'skip'} disabled={!!act.busy} onClick={skip}>Try next hospital now</Btn>
+                  )}
+                  <Btn variant="danger" busy={act.busy === 'cancel'} disabled={!!act.busy} onClick={cancel}>Cancel referral</Btn>
                 </div>
               )}
               {detail.data && <EventLog events={detail.data.events} />}
             </Section>
           )}
 
-          {canHold && (
+          {!live && (
             <Section title="Where can this patient go" aside={match && `${match.candidates.length} eligible · ${match.rejected.length} ruled out`}>
-              {live?.state === 'MATCHING' && live.holdAttempt > 0 && (
-                <p className="mb-3 border-l-2 border-held px-3 py-1 text-[13px]">
-                  The last offer was declined or withdrawn; the bed went back. Choose another hospital.
-                </p>
-              )}
               {!match ? (
                 <Empty>Fill in what the patient needs and press <b>Find beds</b>. Hospitals are filtered on free beds, on-duty specialists, working equipment and oxygen, then ranked.</Empty>
               ) : match.candidates.length === 0 ? (
-                <Empty>No hospital in the district can take this patient right now. Escalate to the control room.</Empty>
+                <Empty>No hospital in the district can take this patient right now. Call the control room.</Empty>
               ) : (
                 <>
                   <ScoreKey w={match.weights ?? DEFAULT_WEIGHTS} priority={f.priority} />
@@ -263,8 +252,8 @@ export function Refer({ user }: { user: User }) {
                           <p className="text-[13px] text-ink-2">{c.why}</p>
                           <ScoreBar c={c} w={match.weights ?? DEFAULT_WEIGHTS} />
                         </div>
-                        <Btn variant={i === 0 ? 'primary' : 'ghost'} busy={act.busy === 'hold'} disabled={!!act.busy} onClick={() => hold(c)}>
-                          Hold bed &amp; offer
+                        <Btn variant={i === 0 ? 'primary' : 'ghost'} busy={act.busy === 'refer'} disabled={!!act.busy} onClick={() => refer(c)}>
+                          Refer here
                         </Btn>
                       </li>
                     ))}
@@ -391,7 +380,7 @@ export function ReferralTable({ rows, names, onOpen, selected }: { rows: Referra
               <td className="py-2 pr-3">{r.patient.label}</td>
               <td className="py-2 pr-3">{names[r.fromHospitalId] ?? r.fromHospitalId}</td>
               <td className="py-2 pr-3">{r.toHospitalId ? names[r.toHospitalId] ?? r.toHospitalId : '—'}</td>
-              <td className={cx('py-2 pr-3 font-semibold', r.state === 'SOFT_HOLD' && 'text-held', r.state === 'HANDED_OVER' && 'text-free')}>{STATE_LABEL[r.state]}</td>
+              <td className={cx('py-2 pr-3 font-semibold', r.state === 'SOFT_HOLD' && 'text-held', r.state === 'HANDED_OVER' && 'text-free', r.state === 'ESCALATED' && 'text-crit')}>{STATE_LABEL[r.state]}</td>
               <td className="num py-2 text-ink-3">{ago(r.updatedAt, now)} ago</td>
             </tr>
           ))}

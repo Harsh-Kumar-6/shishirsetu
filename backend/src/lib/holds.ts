@@ -146,19 +146,31 @@ const HOLDING_STATES: ReferralState[] = ['SOFT_HOLD', 'CONFIRMED', 'DISPATCHED',
  *   hold: ACTIVE -> RELEASED   cap: available += 1, held -= 1   ref: <from> -> nextState
  * Idempotent: releasing an already-released hold is a no-op.
  */
+export interface ReleaseOptions {
+  /** Release only if the referral is in one of these states (otherwise a no-op that reports the state). */
+  onlyFrom?: ReferralState[];
+  /** Never offer this hospital to this referral again (it declined or did not answer). */
+  excludeHospital?: boolean;
+}
+
 export async function releaseHold(
   refId: string,
   by: string,
   reason: string,
   nextState: ReferralState = 'MATCHING',
-): Promise<{ released: boolean }> {
+  opts: ReleaseOptions = {},
+): Promise<{ released: boolean; state: ReferralState }> {
   return withTxnRetry(async () => {
     const hold = await getActiveHold(refId);
-    if (!hold) return { released: false };
     const ref = await getReferral(refId);
+    if (!hold) return { released: false, state: ref.state };
+    if (opts.onlyFrom && !opts.onlyFrom.includes(ref.state)) return { released: false, state: ref.state };
     if (!HOLDING_STATES.includes(ref.state)) {
       throw new HttpError(409, 'BAD_STATE', `Referral is ${ref.state}; nothing to release`, { state: ref.state });
     }
+    const exclude = opts.excludeHospital
+      ? { expr: ', excluded = list_append(if_not_exists(excluded, :empty), :ex)', vals: { ':empty': [], ':ex': [hold.hospitalId] } }
+      : { expr: '', vals: {} };
     const at = new Date().toISOString();
     try {
       await ddb.send(
@@ -194,7 +206,7 @@ export async function releaseHold(
               Update: {
                 TableName: TABLE,
                 Key: key.ref(refId),
-                UpdateExpression: 'SET #state = :next, updatedAt = :at, GSI1SK = :g REMOVE toHospitalId',
+                UpdateExpression: `SET #state = :next, updatedAt = :at, GSI1SK = :g${exclude.expr} REMOVE toHospitalId, offerToken`,
                 ConditionExpression: '#state = :from',
                 ExpressionAttributeNames: { '#state': 'state' },
                 ExpressionAttributeValues: {
@@ -202,6 +214,7 @@ export async function releaseHold(
                   ':from': ref.state,
                   ':at': at,
                   ':g': boardSortKey(nextState, at),
+                  ...exclude.vals,
                 },
               },
             },
@@ -220,7 +233,7 @@ export async function releaseHold(
           ],
         }),
       );
-      return { released: true };
+      return { released: true, state: nextState };
     } catch (err) {
       // Someone else changed the hold or the referral between our read and write: re-read and retry.
       const reasons = cancelReasons(err);

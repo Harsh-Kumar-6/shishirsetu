@@ -1,7 +1,8 @@
 // Referrals: create (after the doctor confirms triage), list for the board, read one with its history.
 import { authorize, isAllowed } from '../lib/authz';
 import { HttpError, parseBody, pathParam, router } from '../lib/http';
-import { createReferral, getReferralDetail, listReferrals, newReferralId } from '../lib/referrals';
+import { createReferral, getReferralDetail, listReferrals, newReferralId, transitionState } from '../lib/referrals';
+import { startSaga } from '../lib/saga';
 import { CreateReferralSchema } from '../shared/schemas';
 import type { Referral } from '../shared/types';
 
@@ -16,18 +17,29 @@ export const handler = router({
     const referral: Referral = {
       id: newReferralId(),
       // Triage is confirmed by the doctor before submit, so matching can start at once.
-      // From Saturday the Step Functions saga takes over from here.
       state: 'MATCHING',
       priority: b.priority,
       needs: b.needs,
       patient: b.patient,
       fromHospitalId,
       holdAttempt: 0,
+      excluded: [],
+      preferredHospitalId: b.preferredHospitalId,
       createdBy: auth.username,
       createdAt: now,
       updatedAt: now,
     };
+    if (b.preferredHospitalId === fromHospitalId) {
+      throw new HttpError(400, 'BAD_REQUEST', 'Cannot refer a patient to the hospital they are leaving');
+    }
     await createReferral(referral);
+    try {
+      await startSaga(referral.id); // holds the best bed and runs the offer cascade
+    } catch (err) {
+      console.error('Could not start saga', { id: referral.id, err });
+      await transitionState(referral.id, 'MATCHING', 'CANCELLED', 'system', 'could not start matching; please refer again');
+      throw new HttpError(503, 'SAGA_DOWN', 'Matching is unavailable right now. Please try again.');
+    }
     return { referral };
   },
 

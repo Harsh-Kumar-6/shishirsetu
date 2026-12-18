@@ -54,7 +54,7 @@ async function main() {
   console.log(`${RACERS} referrals race for ${BEDS} ICU bed${BEDS > 1 ? 's' : ''} at ${HOSP} — ${viaApi ? 'through API Gateway + Lambda' : 'directly against DynamoDB'}`);
 
   // 3. GO: everyone at once
-  const call = viaApi ? client(out, await login(out, 'doctor.a'), true) : null;
+  const call = viaApi ? client(out, await login(out, 'control'), true) : null; // manual hold = control-room override
   const t0 = performance.now();
   const results = await Promise.all(
     ids.map(async (id) => {

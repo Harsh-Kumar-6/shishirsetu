@@ -10,6 +10,11 @@ Parameters:
     Type: String
     Default: north
     Description: District id used to partition the shared board
+  OfferSeconds:
+    Type: Number
+    Default: 180
+    MinValue: 30
+    Description: How long a hospital has to answer an offer before the saga moves on
 
 Globals:
   Function:
@@ -21,6 +26,7 @@ Globals:
       Variables:
         TABLE_NAME: !Ref Table
         DISTRICT: !Ref District
+        OFFER_SECONDS: !Ref OfferSeconds
         NODE_OPTIONS: --enable-source-maps
 
 Resources:
@@ -155,7 +161,10 @@ Resources:
     Properties:
       Handler: referrals.handler
       CodeUri: .
-      Policies: [{ DynamoDBCrudPolicy: { TableName: !Ref Table } }]
+      Environment: { Variables: { SAGA_ARN: !Ref Saga } }
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref Table }
+        - StepFunctionsExecutionPolicy: { StateMachineName: !GetAtt Saga.Name }
       Events:
         Create: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: /referrals } }
         List: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: GET, Path: /referrals } }
@@ -169,16 +178,242 @@ Resources:
     Properties:
       Handler: allocator.handler
       CodeUri: .
-      Policies: [{ DynamoDBCrudPolicy: { TableName: !Ref Table } }]
+      Environment: { Variables: { SAGA_ARN: !Ref Saga } }
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref Table }
+        - Statement:
+            - Effect: Allow
+              Action: [states:SendTaskSuccess] # task tokens are not resource-scoped
+              Resource: '*'
+            - Effect: Allow
+              Action: [states:StopExecution]
+              Resource: !Sub arn:aws:states:${AWS::Region}:${AWS::AccountId}:execution:${Saga.Name}:*
       Events:
         Hold: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: '/referrals/{id}/hold' } }
         Accept: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: '/referrals/{id}/accept' } }
         Decline: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: '/referrals/{id}/decline' } }
-        Release: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: '/referrals/{id}/release' } }
+        Skip: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: '/referrals/{id}/skip' } }
+        Cancel: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: '/referrals/{id}/cancel' } }
         Handover: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: '/referrals/{id}/handover' } }
     Metadata:
       BuildMethod: esbuild
       BuildProperties: { Minify: true, Target: es2022, Sourcemap: true, EntryPoints: [src/handlers/allocator.ts] }
+
+  # ---------- referral saga (section 06): match -> hold -> offer -> next hospital on decline / timeout
+  SagaFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: saga.handler
+      CodeUri: .
+      Timeout: 20
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref Table }
+        - Statement:
+            - Effect: Allow
+              Action: [states:SendTaskSuccess]
+              Resource: '*'
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties: { Minify: true, Target: es2022, Sourcemap: true, EntryPoints: [src/handlers/saga.ts] }
+
+  Saga:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Type: STANDARD
+      Policies:
+        - LambdaInvokePolicy: { FunctionName: !Ref SagaFunction }
+      DefinitionSubstitutions:
+        SagaFn: !GetAtt SagaFunction.Arn
+      Definition:
+        Comment: One referral end to end. Every failure path gives the bed back and re-matches.
+        StartAt: Match
+        States:
+          Match:
+            Type: Task
+            Resource: arn:aws:states:::lambda:invoke
+            Parameters:
+              FunctionName: ${SagaFn}
+              Payload:
+                action: match
+                refId.$: $.refId
+            ResultSelector: { out.$: $.Payload }
+            ResultPath: $.match
+            Retry:
+              - ErrorEquals: [Lambda.ServiceException, Lambda.AWSLambdaException, Lambda.SdkClientException, Lambda.TooManyRequestsException]
+                IntervalSeconds: 1
+                MaxAttempts: 8
+                BackoffRate: 2
+                JitterStrategy: FULL
+              - ErrorEquals: [States.TaskFailed]
+                IntervalSeconds: 2
+                MaxAttempts: 3
+                BackoffRate: 2
+            Next: Matched
+          Matched:
+            Type: Choice
+            Choices:
+              - { Variable: $.match.out.stop, BooleanEquals: true, Next: Done }
+              - { Variable: $.match.out.hospitalId, IsNull: true, Next: Escalate }
+            Default: Hold
+          Hold:
+            Type: Task
+            Resource: arn:aws:states:::lambda:invoke
+            Parameters:
+              FunctionName: ${SagaFn}
+              Payload:
+                action: hold
+                refId.$: $.refId
+                hospitalId.$: $.match.out.hospitalId
+            ResultSelector: { out.$: $.Payload }
+            ResultPath: $.hold
+            Retry:
+              - ErrorEquals: [Lambda.ServiceException, Lambda.AWSLambdaException, Lambda.SdkClientException, Lambda.TooManyRequestsException]
+                IntervalSeconds: 1
+                MaxAttempts: 8
+                BackoffRate: 2
+                JitterStrategy: FULL
+              - ErrorEquals: [States.TaskFailed]
+                IntervalSeconds: 2
+                MaxAttempts: 3
+                BackoffRate: 2
+            Next: Held
+          Held:
+            Type: Choice
+            Choices:
+              - { Variable: $.hold.out.stop, BooleanEquals: true, Next: Done }
+              - { Variable: $.hold.out.won, BooleanEquals: true, Next: Offer }
+            Default: Match # lost the race for the last bed: re-rank at once
+          Offer:
+            Type: Task
+            Resource: arn:aws:states:::lambda:invoke.waitForTaskToken
+            Parameters:
+              FunctionName: ${SagaFn}
+              Payload:
+                action: offer
+                refId.$: $.refId
+                hospitalId.$: $.match.out.hospitalId
+                token.$: $$.Task.Token
+            TimeoutSecondsPath: $.offerSeconds
+            ResultPath: $.offer
+            Retry:
+              - ErrorEquals: [Lambda.ServiceException, Lambda.AWSLambdaException, Lambda.SdkClientException, Lambda.TooManyRequestsException]
+                IntervalSeconds: 1
+                MaxAttempts: 8
+                BackoffRate: 2
+                JitterStrategy: FULL
+            Catch:
+              - { ErrorEquals: [States.Timeout], ResultPath: $.timeout, Next: Expire }
+            Next: Answered
+          Answered:
+            Type: Choice
+            Choices:
+              - { Variable: $.offer.decision, StringEquals: ACCEPT, Next: Confirmed }
+              - { Variable: $.offer.decision, StringEquals: CANCELLED, Next: Done }
+            Default: Match # DECLINE or SKIP: that hospital is excluded now
+          Expire:
+            Type: Task
+            Resource: arn:aws:states:::lambda:invoke
+            Parameters:
+              FunctionName: ${SagaFn}
+              Payload:
+                action: expire
+                refId.$: $.refId
+            ResultSelector: { out.$: $.Payload }
+            ResultPath: $.expire
+            Retry:
+              - ErrorEquals: [Lambda.ServiceException, Lambda.AWSLambdaException, Lambda.SdkClientException, Lambda.TooManyRequestsException]
+                IntervalSeconds: 1
+                MaxAttempts: 8
+                BackoffRate: 2
+                JitterStrategy: FULL
+              - ErrorEquals: [States.TaskFailed]
+                IntervalSeconds: 2
+                MaxAttempts: 3
+                BackoffRate: 2
+            Next: Expired
+          Expired:
+            Type: Choice
+            Choices:
+              - { Variable: $.expire.out.accepted, BooleanEquals: true, Next: Confirmed }
+              - { Variable: $.expire.out.state, StringEquals: MATCHING, Next: Match }
+            Default: Done
+          Escalate:
+            Type: Task
+            Resource: arn:aws:states:::lambda:invoke
+            Parameters:
+              FunctionName: ${SagaFn}
+              Payload:
+                action: escalate
+                refId.$: $.refId
+            ResultSelector: { out.$: $.Payload }
+            ResultPath: $.esc
+            Retry:
+              - ErrorEquals: [Lambda.ServiceException, Lambda.AWSLambdaException, Lambda.SdkClientException, Lambda.TooManyRequestsException]
+                IntervalSeconds: 1
+                MaxAttempts: 8
+                BackoffRate: 2
+                JitterStrategy: FULL
+              - ErrorEquals: [States.TaskFailed]
+                IntervalSeconds: 2
+                MaxAttempts: 3
+                BackoffRate: 2
+            Next: Escalated
+          Escalated:
+            Type: Choice
+            Choices:
+              - { Variable: $.esc.out.state, StringEquals: ESCALATED, Next: CountRound }
+              - { Variable: $.esc.out.state, StringEquals: MATCHING, Next: Match }
+            Default: Done
+          CountRound:
+            Type: Pass
+            Parameters:
+              refId.$: $.refId
+              offerSeconds.$: $.offerSeconds
+              rounds.$: States.MathAdd($.rounds, 1)
+            Next: TooLong
+          TooLong:
+            Type: Choice
+            Choices:
+              - { Variable: $.rounds, NumericGreaterThanEquals: 30, Next: GaveUp }
+            Default: WaitForCapacity
+          WaitForCapacity:
+            Type: Wait
+            Seconds: 60
+            Next: Resume
+          Resume:
+            Type: Task
+            Resource: arn:aws:states:::lambda:invoke
+            Parameters:
+              FunctionName: ${SagaFn}
+              Payload:
+                action: resume
+                refId.$: $.refId
+            ResultSelector: { out.$: $.Payload }
+            ResultPath: $.res
+            Retry:
+              - ErrorEquals: [Lambda.ServiceException, Lambda.AWSLambdaException, Lambda.SdkClientException, Lambda.TooManyRequestsException]
+                IntervalSeconds: 1
+                MaxAttempts: 8
+                BackoffRate: 2
+                JitterStrategy: FULL
+              - ErrorEquals: [States.TaskFailed]
+                IntervalSeconds: 2
+                MaxAttempts: 3
+                BackoffRate: 2
+            Next: Resumed
+          Resumed:
+            Type: Choice
+            Choices:
+              - { Variable: $.res.out.state, StringEquals: MATCHING, Next: Match }
+            Default: Done
+          Confirmed:
+            Type: Succeed
+            Comment: Accepted. Ambulance dispatch is the next stage.
+          GaveUp:
+            Type: Succeed
+            Comment: Still escalated after 30 minutes; the control room owns it now.
+          Done:
+            Type: Succeed
 
 Outputs:
   ApiUrl:
@@ -191,3 +426,5 @@ Outputs:
     Value: !Ref Table
   Region:
     Value: !Ref AWS::Region
+  SagaArn:
+    Value: !Ref Saga

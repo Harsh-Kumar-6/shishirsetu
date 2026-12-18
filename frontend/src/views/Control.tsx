@@ -21,6 +21,7 @@ export function Control() {
   const sum = (w: Ward, k: 'total' | 'available' | 'held') => hospitals.reduce((s, h) => s + (h.capacity[w]?.[k] ?? 0), 0);
   const offers = active.filter((r) => r.state === 'SOFT_HOLD').length;
   const lowO2 = hospitals.filter((h) => h.o2Hours < 6);
+  const escalated = active.filter((r) => r.state === 'ESCALATED');
 
   return (
     <div className="space-y-10">
@@ -40,6 +41,22 @@ export function Control() {
         <Metric label="Transfers in flight">{active.length}</Metric>
         <Metric label="Offers waiting" warn={offers > 0}>{offers}</Metric>
       </div>
+
+      {escalated.length > 0 && (
+        <div className="border-l-[3px] border-crit bg-crit/5 px-4 py-3">
+          <p className="font-semibold text-crit">
+            {escalated.length} patient{escalated.length > 1 ? 's' : ''} with no hospital available · matching retries every minute
+          </p>
+          <ul className="num mt-1 text-[13px] text-ink-2">
+            {escalated.map((r) => (
+              <li key={r.id}>
+                {r.priority} · {r.id} · {r.patient.label} · at {names[r.fromHospitalId] ?? r.fromHospitalId} · needs {r.needs.ward}
+                {r.needs.equipment.length ? ' + ' + r.needs.equipment.join(', ') : ''}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {lowO2.length > 0 && (
         <p className="border-l-2 border-crit px-3 py-1 text-[13px]">

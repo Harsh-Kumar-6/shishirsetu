@@ -1,12 +1,14 @@
 // λ allocator: the only code that moves beds between available / held / occupied.
+// The saga places holds automatically; these routes are the humans' answers to it.
 import { authorize } from '../lib/authz';
 import { HttpError, parseBody, pathParam, router } from '../lib/http';
 import { consumeHold, placeHold, releaseHold, transitionWithHold } from '../lib/holds';
-import { getReferral, getReferralDetail } from '../lib/referrals';
-import { HoldSchema, ReleaseSchema } from '../shared/schemas';
+import { getOfferToken, getReferral, getReferralDetail, transitionState } from '../lib/referrals';
+import { signalOffer, stopSaga } from '../lib/saga';
+import { HoldSchema } from '../shared/schemas';
 
 export const handler = router({
-  /** Soft-hold one bed in the referral's ward at a hospital. Two racing calls: exactly one wins. */
+  /** Control-room override (and the race test): hold a bed at a named hospital directly. */
   'POST /referrals/{id}/hold': async (ev, auth) => {
     const id = pathParam(ev, 'id');
     const ref = await getReferral(id);
@@ -18,33 +20,67 @@ export const handler = router({
     return placeHold(id, b.attempt, b.hospitalId, ref.needs.ward, auth.username);
   },
 
-  /** Receiving hospital accepts: SOFT_HOLD -> CONFIRMED, hold kept for the transfer (re-timed to ETA + 15 min once dispatched). */
+  /** Receiving desk accepts: SOFT_HOLD -> CONFIRMED, bed kept for the transfer; saga moves on. */
   'POST /referrals/{id}/accept': async (ev, auth) => {
     const id = pathParam(ev, 'id');
     const ref = await getReferral(id);
     authorize(auth, 'RespondToOffer', { referral: ref });
+    if (ref.state !== 'SOFT_HOLD') {
+      throw new HttpError(409, 'OFFER_CLOSED', 'This offer is no longer open (it expired or was withdrawn)', { state: ref.state });
+    }
+    const token = await getOfferToken(id);
     const until = new Date(Date.now() + 60 * 60 * 1000).toISOString();
     await transitionWithHold(id, 'SOFT_HOLD', 'CONFIRMED', auth.username, `accepted by ${ref.toHospitalId}`, until);
+    await signalOffer(token, 'ACCEPT');
     return getReferralDetail(id);
   },
 
-  /** Receiving hospital declines: bed goes back, referral goes back to MATCHING. */
+  /** Receiving desk declines: bed goes back, this hospital is excluded, saga offers the next one. */
   'POST /referrals/{id}/decline': async (ev, auth) => {
     const id = pathParam(ev, 'id');
     const ref = await getReferral(id);
     authorize(auth, 'RespondToOffer', { referral: ref });
-    if (ref.state !== 'SOFT_HOLD') throw new HttpError(409, 'BAD_STATE', `Referral is ${ref.state}`);
-    await releaseHold(id, auth.username, `declined by ${ref.toHospitalId}`, 'MATCHING');
+    const token = await getOfferToken(id); // read before release clears it
+    const r = await releaseHold(id, auth.username, `declined by ${ref.toHospitalId}`, 'MATCHING', {
+      onlyFrom: ['SOFT_HOLD'],
+      excludeHospital: true,
+    });
+    if (!r.released) throw new HttpError(409, 'OFFER_CLOSED', 'This offer is no longer open', { state: r.state });
+    await signalOffer(token, 'DECLINE');
     return getReferralDetail(id);
   },
 
-  /** Release for any other reason (patient worse, cancelled, bed lost). */
-  'POST /referrals/{id}/release': async (ev, auth) => {
+  /** Referring side gives up on the current offer (no answer yet) and wants the next hospital now. */
+  'POST /referrals/{id}/skip': async (ev, auth) => {
     const id = pathParam(ev, 'id');
     const ref = await getReferral(id);
     authorize(auth, 'ReleaseHold', { referral: ref });
-    const b = parseBody(ev, ReleaseSchema);
-    return releaseHold(id, auth.username, b.reason, 'MATCHING');
+    const token = await getOfferToken(id);
+    const r = await releaseHold(id, auth.username, `skipped by referrer (no answer from ${ref.toHospitalId})`, 'MATCHING', {
+      onlyFrom: ['SOFT_HOLD'],
+      excludeHospital: true,
+    });
+    if (!r.released) throw new HttpError(409, 'OFFER_CLOSED', 'There is no open offer to skip', { state: r.state });
+    await signalOffer(token, 'SKIP');
+    return getReferralDetail(id);
+  },
+
+  /** Cancel the whole referral (patient improved, died, went elsewhere): free any bed, stop the saga. */
+  'POST /referrals/{id}/cancel': async (ev, auth) => {
+    const id = pathParam(ev, 'id');
+    const ref = await getReferral(id);
+    authorize(auth, 'ReleaseHold', { referral: ref });
+    const r = await releaseHold(id, auth.username, 'referral cancelled', 'CANCELLED');
+    if (!r.released) {
+      const ok =
+        (await transitionState(id, 'MATCHING', 'CANCELLED', auth.username, 'referral cancelled')) ||
+        (await transitionState(id, 'ESCALATED', 'CANCELLED', auth.username, 'referral cancelled'));
+      if (!ok && r.state !== 'CANCELLED') {
+        throw new HttpError(409, 'BAD_STATE', `Referral is ${r.state}; cannot cancel`, { state: r.state });
+      }
+    }
+    await stopSaga(id, `cancelled by ${auth.username}`);
+    return getReferralDetail(id);
   },
 
   /** Patient arrived and handed over: held -> occupied. */

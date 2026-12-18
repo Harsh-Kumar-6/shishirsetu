@@ -23,6 +23,8 @@ export const CreateReferralSchema = z.object({
   patient: PatientSchema,
   /** Required for the control room; others default to their own hospital. */
   fromHospitalId: z.string().min(1).max(10).optional(),
+  /** Doctor's pick from the ranked list; the saga tries it first if still eligible. */
+  preferredHospitalId: z.string().min(1).max(10).optional(),
 });
 
 export const MatchSchema = z.object({
@@ -51,6 +53,3 @@ export const HoldSchema = z.object({
   attempt: z.number().int().min(1).max(1000),
 });
 
-export const ReleaseSchema = z.object({
-  reason: z.string().min(1).max(200),
-});

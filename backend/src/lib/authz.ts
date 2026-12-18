@@ -43,8 +43,8 @@ export function isAllowed(a: Auth, action: Action, r: Resource = {}): boolean {
         (sameHospital(a, ref.fromHospitalId) || sameHospital(a, ref.toHospitalId))
       );
     case 'PlaceHold':
-      // The referring side asks for a bed (the saga does this automatically from Saturday).
-      return !!ref && has(a, 'Doctor', 'HospitalDesk') && sameHospital(a, ref.fromHospitalId);
+      // The saga holds beds automatically; a manual hold is a control-room override only.
+      return false;
     case 'RespondToOffer':
     case 'Handover':
       // Only the receiving hospital's desk can accept, decline or receive the patient.

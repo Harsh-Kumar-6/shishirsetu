@@ -1,73 +1,104 @@
-// End-to-end check against the deployed API: refer -> match -> hold -> accept -> handover,
-// plus the permission and over-commit guards. Leaves the district as it found it except for
-// one handed-over patient (re-run `npm run seed` to reset).
+// End-to-end checks against the deployed API, driving the saga like real users would.
+//   npm run smoke               happy path, decline cascade, escalation, cancel, guards (~1 min)
+//   npm run smoke -- --timeout  also waits out a full offer window to test auto-release (~4 min)
+// Re-run `npm run seed` afterwards to reset the district.
 import { client, login } from './api';
 import { stackOutputs } from './stack';
 
 let failures = 0;
 function check(name: string, ok: boolean, detail?: unknown) {
-  console.log(`${ok ? '✅' : '❌'} ${name}${!ok && detail !== undefined ? ' → ' + JSON.stringify(detail) : ''}`);
+  console.log(`${ok ? '✅' : '❌'} ${name}${!ok && detail !== undefined ? ' → ' + JSON.stringify(detail).slice(0, 400) : ''}`);
   if (!ok) failures++;
 }
 
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
 async function main() {
   const out = await stackOutputs();
-  const doctor = client(out, await login(out, 'doctor.a'));
-  const control = client(out, await login(out, 'control'));
+  const as = async (u: string) => client(out, await login(out, u), true);
+  const [doctor, control, deskC, deskD, deskE] = await Promise.all(['doctor.a', 'control', 'desk.c', 'desk.d', 'desk.e'].map(as));
+  const desks: Record<string, Awaited<ReturnType<typeof as>>> = { C: deskC, D: deskD, E: deskE };
 
-  const snap = await doctor('GET', '/hospitals');
-  check('doctor can read district capacity', snap.status === 200 && snap.data.hospitals.length === 8, snap);
+  /** Poll a referral until pred holds (the saga runs asynchronously). */
+  async function waitFor(id: string, pred: (r: any) => boolean, label: string, ms = 30_000) {
+    const t0 = Date.now();
+    let last: any;
+    while (Date.now() - t0 < ms) {
+      last = (await control('GET', `/referrals/${id}`)).data;
+      if (last?.referral && pred(last.referral)) return last;
+      await sleep(800);
+    }
+    check(`${label} (timed out after ${ms / 1000}s)`, false, last?.referral);
+    return last;
+  }
+  const cap = async (h: string, w: string) => (await control('GET', `/hospitals/${h}`)).data.hospital.capacity[w];
+  const refer = (body: any) => doctor('POST', '/referrals', { priority: 'P2', patient: { label: 'smoke test' }, ...body });
 
-  const needs = { ward: 'PICU', equipment: ['VENT'], department: 'PULMO' };
-  const m = await doctor('POST', '/match', { needs });
-  const top = m.data.candidates?.[0];
-  check('matcher ranks candidates', m.status === 200 && !!top, m.data);
-  console.log('   ranked:', m.data.candidates.map((c: any) => `${c.hospitalId} ${c.score} (${c.why})`).join(' | '));
-  console.log('   filtered:', m.data.rejected.map((r: any) => `${r.hospitalId}: ${r.reason}`).join(' | '));
+  // ---- 1. happy path: saga holds the doctor's pick, desk accepts, patient handed over
+  const picuBefore = await cap('C', 'PICU');
+  const r1 = await refer({ priority: 'P1', needs: { ward: 'PICU', equipment: ['VENT'], department: 'PULMO' }, preferredHospitalId: 'C',
+    patient: { label: 'Child, 4 y', ageYears: 4, spo2: 84, rr: 48 } });
+  check('doctor creates referral → saga starts', r1.status === 200, r1.data);
+  const id1 = r1.data.referral.id;
+  let d = await waitFor(id1, (r) => r.state === 'SOFT_HOLD', 'saga holds a bed by itself');
+  check('…at the hospital the doctor picked (C)', d.referral.toHospitalId === 'C', d.referral);
+  const picuHeld = await cap('C', 'PICU');
+  check('C PICU: available −1, held +1', picuHeld.available === picuBefore.available - 1 && picuHeld.held === picuBefore.held + 1, { picuBefore, picuHeld });
 
-  const created = await doctor('POST', '/referrals', {
-    priority: 'P1',
-    needs,
-    patient: { label: 'Child, 4 y', ageYears: 4, spo2: 84, rr: 48, notes: 'chest indrawing' },
-  });
-  const id = created.data.referral?.id;
-  check('doctor creates referral (state MATCHING)', created.status === 200 && created.data.referral.state === 'MATCHING', created.data);
+  check('another desk cannot accept (403)', (await deskD('POST', `/referrals/${id1}/accept`)).status === 403);
+  check('doctor cannot place a manual hold (403, control-room override only)',
+    (await doctor('POST', `/referrals/${id1}/hold`, { hospitalId: 'E', attempt: 9 })).status === 403);
+  const acc = await deskC('POST', `/referrals/${id1}/accept`);
+  check('desk C accepts → CONFIRMED', acc.data.referral?.state === 'CONFIRMED', acc.data);
+  await sleep(1500);
+  const again = await deskC('POST', `/referrals/${id1}/accept`);
+  check('accepting twice is refused (offer closed)', again.status === 409, again.data);
+  const ho = await deskC('POST', `/referrals/${id1}/handover`);
+  check('handover → HANDED_OVER, bed occupied', ho.data.referral?.state === 'HANDED_OVER', ho.data);
+  const picuAfter = await cap('C', 'PICU');
+  check('C PICU: held back to before, occupied +1', picuAfter.held === picuBefore.held && picuAfter.occupied === picuBefore.occupied + 1, { picuBefore, picuAfter });
 
-  const desk = client(out, await login(out, `desk.${top.hospitalId.toLowerCase()}`));
-  const otherDesk = client(out, await login(out, top.hospitalId === 'E' ? 'desk.c' : 'desk.e'));
+  // ---- 2. decline cascade: first hospital declines, saga offers the next one, never the decliner again
+  const r2 = await refer({ needs: { ward: 'ICU', equipment: [] }, preferredHospitalId: 'D' });
+  const id2 = r2.data.referral.id;
+  d = await waitFor(id2, (r) => r.state === 'SOFT_HOLD', 'saga offers to D');
+  const first = d.referral.toHospitalId;
+  check('first offer goes to the picked hospital D', first === 'D', d.referral);
+  const icuD = await cap('D', 'ICU');
+  const dec = await desks[first]('POST', `/referrals/${id2}/decline`);
+  check('D declines → bed returned at once', dec.status === 200 && (await cap('D', 'ICU')).held === icuD.held - 1, dec.data);
+  d = await waitFor(id2, (r) => r.state === 'SOFT_HOLD' && r.toHospitalId !== first, 'saga cascades to the next hospital');
+  check(`…next offer is ${d.referral.toHospitalId}, and D is excluded`, (d.referral.excluded ?? []).includes('D'), d.referral);
+  const cancel2 = await doctor('POST', `/referrals/${id2}/cancel`);
+  check('doctor cancels → CANCELLED and the held bed is released', cancel2.data.referral?.state === 'CANCELLED' && cancel2.data.hold?.status === 'RELEASED', cancel2.data);
 
-  const before = (await control('GET', `/hospitals/${top.hospitalId}`)).data.hospital.capacity.PICU;
-  const h1 = await doctor('POST', `/referrals/${id}/hold`, { hospitalId: top.hospitalId, attempt: 1 });
-  check(`hold won at ${top.hospitalId}`, h1.status === 200 && h1.data.won === true, h1.data);
-  const h2 = await doctor('POST', `/referrals/${id}/hold`, { hospitalId: top.hospitalId, attempt: 1 });
-  check('retrying the same hold is a no-op (idempotent replay)', h2.data.won === true && h2.data.replay === true, h2.data);
-  const after = (await control('GET', `/hospitals/${top.hospitalId}`)).data.hospital.capacity.PICU;
-  check('counters: available -1, held +1, invariant holds',
-    after.available === before.available - 1 && after.held === before.held + 1 &&
-      after.total === after.occupied + after.held + after.available, { before, after });
+  // ---- 3. escalation: nobody has an ECMO machine
+  const r3 = await refer({ needs: { ward: 'ICU', equipment: ['ECMO'] } });
+  const id3 = r3.data.referral.id;
+  await waitFor(id3, (r) => r.state === 'ESCALATED', 'no candidate → ESCALATED to the control room');
+  const cancel3 = await control('POST', `/referrals/${id3}/cancel`);
+  check('control room cancels the escalated referral', cancel3.data.referral?.state === 'CANCELLED', cancel3.data);
 
-  const wrong = await otherDesk('POST', `/referrals/${id}/accept`);
-  check('another hospital cannot accept the offer (403)', wrong.status === 403, wrong);
-  const edit = await desk('POST', '/hospitals/A/capacity', { ward: 'ICU', occupiedDelta: -1 });
-  check("a desk cannot edit another hospital's capacity (403)", edit.status === 403, edit);
-
-  const acc = await desk('POST', `/referrals/${id}/accept`);
-  check('receiving desk accepts → CONFIRMED', acc.data.referral?.state === 'CONFIRMED', acc.data);
-  const ho = await desk('POST', `/referrals/${id}/handover`);
-  check('handover → HANDED_OVER', ho.data.referral?.state === 'HANDED_OVER', ho.data);
-  const done = (await control('GET', `/hospitals/${top.hospitalId}`)).data.hospital.capacity.PICU;
-  check('counters: held -1, occupied +1', done.held === before.held && done.occupied === before.occupied + 1, { before, done });
-  console.log('   history:', ho.data.events.map((e: any) => `${e.from ?? '∅'}→${e.to}`).join(', '));
-
-  // Walk-in over-commit guard: fill every free bed, then one more must be refused.
-  const free = done.available;
-  if (free > 0) await desk('POST', `/hospitals/${top.hospitalId}/capacity`, { ward: 'PICU', occupiedDelta: free });
-  const over = await desk('POST', `/hospitals/${top.hospitalId}/capacity`, { ward: 'PICU', occupiedDelta: 1 });
+  // ---- 4. guards
+  const free = (await cap('C', 'PICU')).available;
+  if (free > 0) await deskC('POST', '/hospitals/C/capacity', { ward: 'PICU', occupiedDelta: free });
+  const over = await deskC('POST', '/hospitals/C/capacity', { ward: 'PICU', occupiedDelta: 1 });
   check('admitting into a full ward is refused (OVER_COMMIT)', over.status === 409 && over.data.code === 'OVER_COMMIT', over.data);
-  if (free > 0) await desk('POST', `/hospitals/${top.hospitalId}/capacity`, { ward: 'PICU', occupiedDelta: -free });
+  if (free > 0) await deskC('POST', '/hospitals/C/capacity', { ward: 'PICU', occupiedDelta: -free });
+  check("a desk cannot edit another hospital's capacity (403)", (await deskC('POST', '/hospitals/A/capacity', { ward: 'ICU', occupiedDelta: -1 })).status === 403);
+  check('invalid input is rejected (400)', (await doctor('POST', '/referrals', { priority: 'P9' })).status === 400);
 
-  const bad = await doctor('POST', '/referrals', { priority: 'P9', needs, patient: { label: '' } });
-  check('invalid input is rejected (400)', bad.status === 400, bad.data);
+  // ---- 5. optional: nobody answers, the offer expires and the saga moves on by itself
+  if (process.argv.includes('--timeout')) {
+    const r5 = await refer({ needs: { ward: 'HDU', equipment: [] }, preferredHospitalId: 'E' });
+    const id5 = r5.data.referral.id;
+    d = await waitFor(id5, (r) => r.state === 'SOFT_HOLD', 'offer to E');
+    const secs = Number(process.env.OFFER_SECONDS ?? 180);
+    console.log(`   waiting ${secs}s for the offer to expire…`);
+    d = await waitFor(id5, (r) => r.state === 'SOFT_HOLD' && r.toHospitalId !== 'E', 'after timeout, saga offers the next hospital', (secs + 60) * 1000);
+    check('E excluded after not answering', (d.referral.excluded ?? []).includes('E'), d.referral);
+    await doctor('POST', `/referrals/${id5}/cancel`);
+  }
 
   console.log(failures ? `\n${failures} check(s) failed` : '\nAll checks passed');
   process.exit(failures ? 1 : 0);
