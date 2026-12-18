@@ -15,6 +15,7 @@ export interface StackOutputs {
   UserPoolClientId: string;
   TableName: string;
   Region: string;
+  SagaArn: string;
   EventsHttp: string;
   EventsRealtime: string;
 }

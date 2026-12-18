@@ -8,6 +8,7 @@ import {
   CognitoIdentityProviderClient,
 } from '@aws-sdk/client-cognito-identity-provider';
 import { BatchWriteCommand, ScanCommand } from '@aws-sdk/lib-dynamodb';
+import { ListExecutionsCommand, SFNClient, StopExecutionCommand } from '@aws-sdk/client-sfn';
 import { appendFileSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { resolve } from 'node:path';
@@ -78,6 +79,19 @@ async function main() {
   const now = new Date();
   const at = now.toISOString();
   const onDutyUntil = new Date(now.getTime() + 14 * 3600 * 1000).toISOString();
+
+  // 0. stop sagas still running for referrals we are about to delete
+  const sfn = new SFNClient({ region: out.Region });
+  let stopped = 0;
+  let nextToken: string | undefined;
+  do {
+    const page = await sfn.send(new ListExecutionsCommand({ stateMachineArn: out.SagaArn, statusFilter: 'RUNNING', nextToken }));
+    for (const e of page.executions ?? []) {
+      await sfn.send(new StopExecutionCommand({ executionArn: e.executionArn, cause: 'demo reset (seed)' }));
+      stopped++;
+    }
+    nextToken = page.nextToken;
+  } while (nextToken);
 
   // 1. wipe referrals, holds and their events (a reset must never leave holds without counters)
   const doomed: { PK: string; SK: string }[] = [];
@@ -161,7 +175,7 @@ async function main() {
   ].join('\n');
   writeFileSync(resolve(import.meta.dirname, '../../frontend/.env.local'), env + '\n');
 
-  console.log(`Removed ${doomed.length} old rows, wrote ${items.length} rows: ${HOSPITALS.length} hospitals, ${AMBULANCES.length} ambulances.`);
+  console.log(`Stopped ${stopped} running saga(s). Removed ${doomed.length} old rows, wrote ${items.length} rows: ${HOSPITALS.length} hospitals, ${AMBULANCES.length} ambulances.`);
   console.log('Logins (password is SEED_PASSWORD in backend/.env):');
   for (const [u, g, h] of users) console.log(`  ${u.padEnd(10)} ${g}${h ? ` · hospital ${h}` : ''}`);
   console.log('Frontend config written to frontend/.env.local');
