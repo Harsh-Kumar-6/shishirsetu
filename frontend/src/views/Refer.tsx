@@ -350,6 +350,7 @@ export function Transport({ r, now }: { r: Referral; now: number }) {
       <div>
         <p className="label">Ambulance</p>
         <p className="num text-lg font-semibold">{r.ambulanceId}</p>
+        <p className="num text-[11px] text-ink-3" title="Sign in as this crew to drive the transfer">crew.{r.ambulanceId}</p>
       </div>
       <div>
         <p className="label">{toPickup ? 'At pickup in' : 'Picked up'}</p>

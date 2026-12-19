@@ -99,6 +99,8 @@ export function Control() {
 
       <SurgeOutlook hospitals={hospitals} />
 
+      <Fleet ambulances={ambulances} referrals={active} names={names} />
+
       <Section title={`Referrals · ${active.length} active`}>
         <ReferralTable rows={referrals} names={names} />
       </Section>
@@ -480,6 +482,44 @@ function Copilot({ onHighlight }: { onHighlight: (h: CopilotAnswer['highlights']
             ))}
           </div>
         )}
+      </div>
+    </Section>
+  );
+}
+
+const UNIT_STATUS: Record<string, string> = { free: 'Free', to_pickup: 'To pickup', with_patient: 'Patient on board', at_hospital: 'At hospital' };
+
+/** Every ambulance, its crew login, and its job: which crew to sign in as for a transfer. */
+function Fleet({ ambulances, referrals, names }: { ambulances: Ambulance[]; referrals: Referral[]; names: Record<string, string> }) {
+  const now = useNow(15_000);
+  const jobs = Object.fromEntries(referrals.filter((r) => r.ambulanceId).map((r) => [r.ambulanceId!, r]));
+  const sorted = [...ambulances].sort((a, b) => Number(a.status === 'free') - Number(b.status === 'free') || a.id.localeCompare(b.id));
+  return (
+    <Section title={`Ambulances · ${ambulances.filter((a) => a.status !== 'free').length} on jobs`} aside="nearest free unit is dispatched; sign in as its crew to drive it">
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[640px] text-[13px]">
+          <thead>
+            <tr className="text-left">
+              {['Unit', 'Crew login', 'Status', 'Job', 'Arrives'].map((h) => <th key={h} className="label pb-2 font-semibold">{h}</th>)}
+            </tr>
+          </thead>
+          <tbody>
+            {sorted.map((a) => {
+              const r = jobs[a.id];
+              return (
+                <tr key={a.id} className={cx('border-t border-rule', a.status === 'free' && 'text-ink-3')}>
+                  <td className="num py-2 pr-3 font-semibold">{a.id} <span className="font-normal text-ink-3">{a.unitType}</span></td>
+                  <td className="num py-2 pr-3">crew.{a.id}</td>
+                  <td className={cx('py-2 pr-3', a.status !== 'free' && 'font-semibold text-action')}>{UNIT_STATUS[a.status] ?? a.status}</td>
+                  <td className="py-2 pr-3">
+                    {r ? <><span className="num">{r.id}</span> · {names[r.fromHospitalId] ?? r.fromHospitalId} → {r.toHospitalId ? names[r.toHospitalId] ?? r.toHospitalId : 'rerouting'}</> : '—'}
+                  </td>
+                  <td className="num py-2">{r?.etaArrivalAt ? `${hhmm(r.etaArrivalAt)} (${Math.max(0, Math.round((new Date(r.etaArrivalAt).getTime() - now) / 60_000))} min)` : '—'}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
       </div>
     </Section>
   );

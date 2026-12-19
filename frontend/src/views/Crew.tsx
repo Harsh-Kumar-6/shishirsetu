@@ -82,10 +82,12 @@ export function Crew({ username }: { username: string }) {
       </div>
 
       {!ref ? (
-        <Empty>
-          No transfer assigned. Stay ready: when a hospital accepts a patient near you, the job appears here
-          and your phone will show the pickup.
-        </Empty>
+        <>
+          <Empty>
+            No transfer assigned to unit {unit.id}. Stay ready: when a hospital accepts a patient near you, the job appears here.
+          </Empty>
+          <BusyUnits mine={unit.id} />
+        </>
       ) : (
         <>
           <Section title="Patient">
@@ -218,4 +220,23 @@ function useGps() {
   }, [on]);
 
   return { on, lastSent, error, toggle: () => setOn((v) => !v) };
+}
+
+/** Dispatch picks the nearest free unit, so a job may go to another crew: say which. */
+function BusyUnits({ mine }: { mine: string }) {
+  const fleet = usePoll(() => api.ambulances(), 10_000, [], (m) => m.t === 'ambulance');
+  const busy = (fleet.data?.ambulances ?? []).filter((a) => a.status !== 'free' && a.id !== mine);
+  if (!busy.length) return null;
+  return (
+    <p className="text-[13px] text-ink-2">
+      Jobs right now went to the nearest units:{' '}
+      {busy.map((a, i) => (
+        <span key={a.id}>
+          {i > 0 && ', '}
+          <b className="num">unit {a.id}</b> <span className="num text-ink-3">(crew.{a.id})</span>
+        </span>
+      ))}
+      .
+    </p>
+  );
 }

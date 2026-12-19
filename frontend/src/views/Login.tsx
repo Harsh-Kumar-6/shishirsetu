@@ -7,7 +7,7 @@ const DEMO: { username: string; role: string; where: string }[] = [
   { username: 'doctor.a', role: 'Referring doctor', where: 'Civil Hospital A' },
   { username: 'desk.c', role: 'Hospital desk', where: 'District Hospital C' },
   { username: 'desk.d', role: 'Hospital desk', where: 'Civil Hospital D' },
-  { username: 'crew.01', role: 'Ambulance crew', where: 'unit 01' },
+  { username: 'crew.01', role: 'Ambulance crew', where: 'crew.01 … crew.10' },
 ];
 
 export function Login() {
@@ -86,7 +86,10 @@ export function Login() {
                 ))}
               </tbody>
             </table>
-            <p className="mt-2 text-xs text-ink-3">The demo password is shared separately with judges.</p>
+            <p className="mt-2 text-xs text-ink-3">
+              Each ambulance has its own crew login (crew.01 … crew.10). A transfer goes to the nearest free unit: its number is
+              shown on the referral. The demo password is shared separately with judges.
+            </p>
           </div>
         </div>
       </div>
