@@ -4,7 +4,7 @@ import { WARDS, type Hospital, type Referral, type Ward } from '@shared/types';
 import { api, ApiError } from '../lib/api';
 import { DEPARTMENTS, EQUIPMENT, WARD_NAMES, ago, cx, hhmm } from '../lib/format';
 import { useAction, useNow, usePoll } from '../lib/hooks';
-import { BedLegend, BedStrip, Btn, Countdown, Empty, ErrorLine, PriorityTag, Section, StateTrack, Stepper } from '../components/ui';
+import { BackBtn, BedLegend, BedStrip, Btn, Countdown, Empty, ErrorLine, PriorityTag, Section, StateTrack, Stepper } from '../components/ui';
 import { IsbarSheet } from '../components/IsbarSheet';
 import { Transport } from './Refer';
 
@@ -156,9 +156,9 @@ function Wards({ hospital, onChanged }: { hospital: Hospital; onChanged: () => P
             Admit the walk-in anyway? The incoming patient furthest from arriving loses the bed and is rerouted to another
             hospital automatically. Patients already at your door are never bumped.
           </p>
-          <div className="mt-3 flex gap-2">
+          <div className="mt-3 flex items-center gap-3">
             <Btn variant="danger" busy={act.busy === `force:${walkIn.ward}`} onClick={() => admitAnyway(walkIn.ward)}>Admit walk-in · reroute one</Btn>
-            <Btn variant="ghost" onClick={() => setWalkIn(null)}>Cancel</Btn>
+            <BackBtn onClick={() => setWalkIn(null)} label="Back to wards" />
           </div>
         </div>
       )}
@@ -294,7 +294,8 @@ function HandoverSheetToggle({ refId, fromName, toName }: { refId: string; fromN
         {open ? 'Hide ISBAR sheet' : 'ISBAR handover sheet'}
       </Btn>
       {open && (
-        <div className="w-full pt-2">
+        <div className="w-full space-y-2 pt-2">
+          <BackBtn onClick={() => setOpen(false)} label="Back to transfer list" />
           {detail.data ? (
             <IsbarSheet referral={detail.data.referral} isbar={detail.data.isbar} fromName={fromName} toName={toName} printable />
           ) : detail.error ? (

@@ -4,7 +4,7 @@ import { WARDS, type Ambulance, type Hospital, type Referral, type Ward } from '
 import { api, type Alert, type CopilotAnswer, type Forecast } from '../lib/api';
 import { ago, cx, hhmm, isActive } from '../lib/format';
 import { useAction, useNow, usePoll } from '../lib/hooks';
-import { BedLegend, Btn, ErrorLine, Section } from '../components/ui';
+import { BackBtn, BedLegend, Btn, ErrorLine, Section } from '../components/ui';
 import { ReferralTable } from './Refer';
 
 export function Control() {
@@ -356,7 +356,7 @@ function SurgeOutlook({ hospitals }: { hospitals: Hospital[] }) {
               <label><span className="label mb-1 block">Night low °C</span><input className="num w-20" value={cold} onChange={(e) => setCold(e.target.value)} inputMode="numeric" /></label>
               <Btn type="submit" variant="ghost" busy={act.busy === 'whatif'}>Run what-if</Btn>
               {whatIf ? (
-                <Btn type="button" variant="quiet" onClick={() => setWhatIf(null)}>Back to live</Btn>
+                <BackBtn onClick={() => setWhatIf(null)} label="Back to live" />
               ) : (
                 <Btn type="button" variant="quiet" disabled={!!act.busy} onClick={() => act.run('run', async () => { await api.runForecast(); await live.refresh(); })}>Refresh live</Btn>
               )}
@@ -471,7 +471,7 @@ function Copilot({ onHighlight }: { onHighlight: (h: CopilotAnswer['highlights']
         <form onSubmit={(e) => ask(q, e)} className="flex gap-2">
           <input className="flex-1" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Ask about beds, transfers, ambulances or tonight's surge…" maxLength={500} />
           <Btn type="submit" busy={act.busy === 'ask'} disabled={q.trim().length < 3}>Ask</Btn>
-          {turns.length > 0 && <Btn type="button" variant="ghost" onClick={() => { setTurns([]); onHighlight(null); }}>Clear</Btn>}
+          {turns.length > 0 && <BackBtn onClick={() => { setTurns([]); onHighlight(null); }} label="Back to prompts" className="px-2" />}
         </form>
         {turns.length === 0 && (
           <div className="flex flex-wrap gap-2">

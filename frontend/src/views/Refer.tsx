@@ -21,7 +21,7 @@ import type { User } from '../lib/auth';
 import { api, type TriageResult } from '../lib/api';
 import { DEPARTMENTS, EQUIPMENT, STATE_LABEL, WARD_NAMES, ago, cx, hhmm, isActive, minsUntil } from '../lib/format';
 import { useAction, useNow, usePoll } from '../lib/hooks';
-import { Btn, Countdown, Empty, ErrorLine, PriorityTag, Section, StateTrack } from '../components/ui';
+import { BackBtn, Btn, Countdown, Empty, ErrorLine, PriorityTag, Section, StateTrack } from '../components/ui';
 import { IsbarSheet } from '../components/IsbarSheet';
 
 const PRIORITY_HELP: Record<Priority, string> = {
@@ -63,6 +63,7 @@ export function Refer({ user }: { user: User }) {
   const [f, setF] = useState<Form>(BLANK);
   const [match, setMatch] = useState<MatchResult | null>(null);
   const [current, setCurrent] = useState<Referral | null>(null);
+  const [prevForm, setPrevForm] = useState<Form | null>(null);
   const [note, setNote] = useState('');
   const [ai, setAi] = useState<TriageResult | null>(null);
   const [cancelOpen, setCancelOpen] = useState(false);
@@ -158,15 +159,29 @@ export function Refer({ user }: { user: User }) {
 
   function startNew() {
     setF(BLANK);
+    setPrevForm(null);
     setNote('');
     setAi(null);
     setMatch(null);
     setCurrent(null);
+    setCancelOpen(false);
+    act.setError(null);
+  }
+
+  function backFromReferral() {
+    setCurrent(null);
+    setCancelOpen(false);
+    if (prevForm) {
+      setF(prevForm);
+      setPrevForm(null);
+    }
     act.setError(null);
   }
 
   function open(r: Referral) {
+    if (!current) setPrevForm(f);
     setCurrent(r);
+    setCancelOpen(false);
     setMatch(null);
     setF((p) => ({ ...p, ward: r.needs.ward, equipment: r.needs.equipment, department: r.needs.department ?? '', priority: r.priority, label: r.patient.label, from: r.fromHospitalId }));
   }
@@ -179,7 +194,17 @@ export function Refer({ user }: { user: User }) {
     <div className="space-y-12">
       <div className="grid gap-10 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]">
         {/* ---------- patient + needs */}
-        <Section title={live ? `Referral ${live.id}` : 'New referral'} aside={live && <Btn variant="quiet" onClick={startNew}>Start a new referral</Btn>}>
+        <Section
+          title={live ? `Referral ${live.id}` : 'New referral'}
+          aside={
+            live && (
+              <div className="flex items-center gap-4">
+                <BackBtn onClick={backFromReferral} label={match ? 'Back to ranked beds' : 'Back'} />
+                <Btn variant="quiet" onClick={startNew}>Start a new referral</Btn>
+              </div>
+            )
+          }
+        >
           <form onSubmit={findBeds} className="space-y-6">
             {!live && (
               <div className="border-l-[3px] border-ink bg-sheet p-4">
@@ -343,9 +368,9 @@ export function Refer({ user }: { user: User }) {
                           onChange={(e) => setCancelNote(e.target.value)}
                         />
                       </div>
-                      <div className="mt-2 flex gap-2">
+                      <div className="mt-2 flex items-center gap-3">
                         <Btn variant="danger" busy={act.busy === 'cancel'} disabled={!!act.busy} onClick={cancel}>Confirm cancel</Btn>
-                        <Btn variant="quiet" disabled={!!act.busy} onClick={() => setCancelOpen(false)}>Keep referral</Btn>
+                        <BackBtn onClick={() => setCancelOpen(false)} label="Back · Keep referral" />
                       </div>
                     </div>
                   )}
@@ -369,7 +394,17 @@ export function Refer({ user }: { user: User }) {
           )}
 
           {!live && (
-            <Section title="Where can this patient go" aside={match && `${match.candidates.length} eligible · ${match.rejected.length} ruled out`}>
+            <Section
+              title="Where can this patient go"
+              aside={
+                match && (
+                  <div className="flex items-center gap-4">
+                    <BackBtn onClick={() => setMatch(null)} label="Back to form" />
+                    <span>{match.candidates.length} eligible · {match.rejected.length} ruled out</span>
+                  </div>
+                )
+              }
+            >
               {!match ? (
                 <Empty>Fill in what the patient needs and press <b>Find beds</b>. Hospitals are filtered on free beds, on-duty specialists, working equipment and oxygen, then ranked.</Empty>
               ) : match.candidates.length === 0 ? (
@@ -650,6 +685,7 @@ function IsbarEditor({
       </div>
       {open && (
         <div className="mt-3 space-y-4">
+          <BackBtn onClick={() => setOpen(false)} label="Back to transfer" />
           {editable ? (
             <form onSubmit={save} className="space-y-3 bg-sheet p-4 text-[13px]">
               <label className="block">

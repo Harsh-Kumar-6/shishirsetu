@@ -4,7 +4,6 @@ import type { Role } from '@shared/types';
 
 const REGION = import.meta.env.VITE_REGION as string;
 const CLIENT_ID = import.meta.env.VITE_USER_POOL_CLIENT_ID as string;
-export const IS_DEMO = import.meta.env.VITE_DEMO === 'true' || import.meta.env.VITE_DEMO === '1';
 const KEY = 'shishirsetu.session';
 
 export interface User {
@@ -83,27 +82,7 @@ async function cognito(target: string, body: unknown) {
   return data.AuthenticationResult as { IdToken: string; RefreshToken?: string; ExpiresIn: number };
 }
 
-function demoUser(username: string): User {
-  const u = username.trim().toLowerCase();
-  if (u === 'control') return { username: u, roles: ['ControlRoom'], hospitalId: null };
-  if (/^doctor\.[a-h]$/.test(u)) return { username: u, roles: ['Doctor'], hospitalId: u.slice(-1).toUpperCase() };
-  if (/^desk\.[a-h]$/.test(u)) return { username: u, roles: ['HospitalDesk'], hospitalId: u.slice(-1).toUpperCase() };
-  if (/^crew\.(0[1-9]|10)$/.test(u)) return { username: u, roles: ['Crew'], hospitalId: null };
-  throw new Error('Demo usernames: control, doctor.a–b, desk.a–h, crew.01–crew.10');
-}
-
 export async function signIn(username: string, password: string): Promise<Session> {
-  if (IS_DEMO) {
-    if (!password.trim()) throw new Error('Enter any password for local demo mode');
-    const s: Session = {
-      idToken: 'demo-token',
-      refreshToken: 'demo-refresh',
-      expiresAt: Date.now() + 24 * 3600_000,
-      user: demoUser(username),
-    };
-    save(s);
-    return s;
-  }
   const r = await cognito('InitiateAuth', {
     AuthFlow: 'USER_PASSWORD_AUTH',
     ClientId: CLIENT_ID,
@@ -130,7 +109,6 @@ let refreshing: Promise<string> | null = null;
 export async function idToken(force = false): Promise<string> {
   const s = current;
   if (!s) throw new Error('Not signed in');
-  if (IS_DEMO) return 'demo-token';
   if (!force && s.expiresAt - 60_000 > Date.now()) return s.idToken;
   refreshing ??= cognito('InitiateAuth', {
     AuthFlow: 'REFRESH_TOKEN_AUTH',

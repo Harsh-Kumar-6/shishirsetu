@@ -223,3 +223,28 @@ export function ErrorLine({ children }: { children?: ReactNode }) {
 export function Empty({ children }: { children: ReactNode }) {
   return <p className="border border-dashed border-rule px-4 py-6 text-center text-[13px] text-ink-3">{children}</p>;
 }
+
+/** Consistent inline back navigation for tabs, sub-views, and expandable panels. */
+export function BackBtn({
+  onClick,
+  label = 'Back',
+  className,
+}: {
+  onClick: () => void;
+  label?: string;
+  className?: string;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={cx(
+        'inline-flex items-center gap-1 text-[12px] font-semibold text-ink-2 transition-colors hover:text-ink print:hidden',
+        className,
+      )}
+    >
+      <span aria-hidden="true">←</span>
+      <span>{label}</span>
+    </button>
+  );
+}
