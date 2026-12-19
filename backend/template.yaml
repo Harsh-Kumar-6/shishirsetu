@@ -263,6 +263,10 @@ Resources:
       Policies:
         - { DynamoDBReadPolicy: { TableName: !Ref Table } }
         - !Ref AvpAccess
+        - Statement:
+            - Effect: Allow
+              Action: [geo-routes:CalculateRoutes]
+              Resource: !Sub arn:aws:geo-routes:${AWS::Region}::provider/default
       Events:
         Match: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: /match } }
     Metadata:
@@ -283,6 +287,7 @@ Resources:
         Create: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: /referrals } }
         List: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: GET, Path: /referrals } }
         Get: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: GET, Path: '/referrals/{id}' } }
+        Isbar: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: '/referrals/{id}/isbar' } }
     Metadata:
       BuildMethod: esbuild
       BuildProperties: { Minify: true, Target: es2022, Sourcemap: true, EntryPoints: [src/handlers/referrals.ts] }
@@ -331,6 +336,7 @@ Resources:
         Me: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: GET, Path: /crew/me } }
         Status: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: /crew/status } }
         Location: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: /crew/location } }
+        Isbar: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: /crew/isbar } }
     Metadata:
       BuildMethod: esbuild
       BuildProperties: { Minify: true, Target: es2022, Sourcemap: true, EntryPoints: [src/handlers/crew.ts] }

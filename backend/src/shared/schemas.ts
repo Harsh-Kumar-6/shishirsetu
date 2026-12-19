@@ -1,6 +1,6 @@
 // Request validation shared by the API and the frontend forms.
 import { z } from 'zod';
-import { PRIORITIES, WARDS } from './types';
+import { CANCEL_REASONS, PRIORITIES, WARDS } from './types';
 
 export const NeedsSchema = z.object({
   ward: z.enum(WARDS),
@@ -25,6 +25,37 @@ export const CreateReferralSchema = z.object({
   fromHospitalId: z.string().min(1).max(10).optional(),
   /** Doctor's pick from the ranked list; the saga tries it first if still eligible. */
   preferredHospitalId: z.string().min(1).max(10).optional(),
+});
+
+export const CancelReferralSchema = z.object({
+  reasonCode: z.enum(CANCEL_REASONS).optional(),
+  reason: z.string().trim().max(300).optional(),
+});
+
+export const MedGivenSchema = z.object({
+  id: z.string().min(1).max(64),
+  drug: z.string().trim().min(1).max(80),
+  dose: z.string().trim().min(1).max(60),
+  route: z.string().trim().max(30).optional(),
+  at: z.string().datetime(),
+  by: z.string().min(1).max(80).optional(),
+});
+
+export const IsbarSchema = z.object({
+  situation: z.string().trim().max(1000).default(''),
+  background: z.string().trim().max(1000).default(''),
+  assessment: z.string().trim().max(1000).default(''),
+  recommendation: z.string().trim().max(1000).default(''),
+  medsGiven: z.array(MedGivenSchema).max(40).default([]),
+});
+
+export const EnRouteEntrySchema = z.object({
+  id: z.string().min(1).max(64),
+  kind: z.enum(['med', 'o2', 'vital', 'note']),
+  text: z.string().trim().min(1).max(400),
+  spo2: z.number().min(30).max(100).optional(),
+  rr: z.number().min(0).max(120).optional(),
+  at: z.string().datetime().optional(),
 });
 
 export const MatchSchema = z.object({

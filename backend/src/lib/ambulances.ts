@@ -1,7 +1,7 @@
 // Ambulance dispatch. Same rule as beds: one transaction decides who gets a unit, so two accepted
 // transfers can never be given the same ambulance.
 import { GetCommand, QueryCommand, TransactWriteCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
-import type { Ambulance, AmbulanceStatus, Hospital, Referral } from '../shared/types';
+import type { Ambulance, AmbulanceNotice, AmbulanceStatus, Hospital, Referral } from '../shared/types';
 import { ddb, DISTRICT, gsi, key, TABLE, withTxnRetry } from './ddb';
 import { haversineKm } from './matcher';
 import { boardSortKey, eventItem } from './referrals';
@@ -20,6 +20,7 @@ const toAmbulance = (it: Item): Ambulance => ({
   crew: it.crew,
   baseHospitalId: it.baseHospitalId,
   refId: it.refId,
+  lastNotice: it.lastNotice,
   updatedAt: it.updatedAt,
   etaAt: it.etaAt,
 });
@@ -92,7 +93,7 @@ export async function dispatch(ref: Referral, from: Hospital, to: Hospital): Pro
                 Update: {
                   TableName: TABLE,
                   Key: key.amb(unit.id),
-                  UpdateExpression: 'SET #status = :busy, refId = :ref, updatedAt = :at REMOVE GSI2PK, GSI2SK',
+                  UpdateExpression: 'SET #status = :busy, refId = :ref, updatedAt = :at REMOVE GSI2PK, GSI2SK, lastNotice',
                   ConditionExpression: '#status = :free',
                   ExpressionAttributeNames: { '#status': 'status' },
                   ExpressionAttributeValues: { ':busy': 'to_pickup', ':free': 'free', ':ref': ref.id, ':at': at },
@@ -147,18 +148,19 @@ export async function dispatch(ref: Referral, from: Hospital, to: Hospital): Pro
 }
 
 /** Back on the free list (handover done, referral cancelled). Only if still assigned to this referral. */
-export async function freeAmbulance(ambulanceId: string, refId: string): Promise<void> {
+export async function freeAmbulance(ambulanceId: string, refId: string, notice?: AmbulanceNotice): Promise<void> {
   try {
     await ddb.send(
       new UpdateCommand({
         TableName: TABLE,
         Key: key.amb(ambulanceId),
-        UpdateExpression: 'SET #status = :free, GSI2PK = :g2, GSI2SK = :g2sk, updatedAt = :at REMOVE refId',
+        UpdateExpression: `SET #status = :free, GSI2PK = :g2, GSI2SK = :g2sk, updatedAt = :at${notice ? ', lastNotice = :notice' : ''} REMOVE refId`,
         ConditionExpression: 'refId = :ref',
         ExpressionAttributeNames: { '#status': 'status' },
         ExpressionAttributeValues: {
           ':free': 'free', ':g2': gsi.ambulanceStatus('free'), ':g2sk': `AMB#${ambulanceId}`,
           ':at': new Date().toISOString(), ':ref': refId,
+          ...(notice ? { ':notice': notice } : {}),
         },
       }),
     );

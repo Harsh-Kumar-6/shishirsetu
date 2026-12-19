@@ -81,6 +81,25 @@ describe('rankHospitals', () => {
     expect(p1.weights.eta).toBe(0.5);
     expect(p2.weights.eta).toBe(0.35);
   });
+
+  it('re-ranks using road ETA overrides and propagates etaSource', () => {
+    const jammedNear = hosp('JAM', 28.71);
+    const clearFar = hosp('CLEAR', 28.76);
+    const est = rankHospitals([jammedNear, clearFar], needs, origin, { now });
+    expect(est.candidates[0].hospitalId).toBe('JAM');
+    expect(est.candidates[0].etaSource).toBe('estimate');
+
+    const road = rankHospitals([jammedNear, clearFar], needs, origin, {
+      now,
+      etaOverrides: {
+        JAM: { etaMin: 42, distanceKm: 2.1, source: 'road' },
+        CLEAR: { etaMin: 12, distanceKm: 9.0, source: 'road' },
+      },
+    });
+    expect(road.candidates[0].hospitalId).toBe('CLEAR');
+    expect(road.candidates[0].etaSource).toBe('road');
+    expect(road.candidates[0].why).toContain('12 min by road');
+  });
 });
 
 import { rankUnits } from '../src/lib/ambulances';

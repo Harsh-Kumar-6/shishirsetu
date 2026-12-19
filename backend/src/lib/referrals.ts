@@ -1,5 +1,5 @@
 import { GetCommand, PutCommand, QueryCommand, TransactWriteCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
-import type { Hold, Referral, ReferralEvent, ReferralState } from '../shared/types';
+import type { CancelReasonCode, Hold, Isbar, Referral, ReferralEvent, ReferralState } from '../shared/types';
 import { ddb, gsi, key, TABLE, withTxnRetry } from './ddb';
 import { HttpError } from './http';
 
@@ -36,6 +36,11 @@ export function toReferral(it: Item): Referral {
     watch: it.watch,
     resumeState: it.resumeState,
     sagaRun: it.sagaRun,
+    cancelReason: it.cancelReason,
+    cancelReasonCode: it.cancelReasonCode,
+    cancelledBy: it.cancelledBy,
+    cancelledAt: it.cancelledAt,
+    isbarUpdatedAt: it.isbarUpdatedAt,
     createdBy: it.createdBy,
     createdAt: it.createdAt,
     updatedAt: it.updatedAt,
@@ -69,10 +74,24 @@ export async function getReferralDetail(id: string) {
   const events: ReferralEvent[] = (rows.Items ?? [])
     .filter((i) => String(i.SK).startsWith('EVT#'))
     .map((i) => ({ at: i.at, from: i.from, to: i.to, by: i.by, detail: i.detail }));
+  const isbarRow = rows.Items?.find((i) => i.SK === 'ISBAR');
+  const isbar: Isbar | null = isbarRow
+    ? {
+        situation: isbarRow.situation ?? '',
+        background: isbarRow.background ?? '',
+        assessment: isbarRow.assessment ?? '',
+        recommendation: isbarRow.recommendation ?? '',
+        medsGiven: isbarRow.medsGiven ?? [],
+        enRoute: isbarRow.enRoute ?? [],
+        updatedAt: isbarRow.updatedAt,
+        updatedBy: isbarRow.updatedBy,
+      }
+    : null;
   return {
     referral: toReferral(meta),
     events,
     hold: (hold.Item as Hold | undefined) ?? null,
+    isbar,
   };
 }
 
@@ -149,6 +168,12 @@ export async function storeOfferToken(id: string, hospitalId: string, token: str
   }
 }
 
+export interface CancelMeta {
+  cancelReason: string;
+  cancelReasonCode?: CancelReasonCode;
+  cancelledBy: string;
+}
+
 /**
  * State change for a referral that holds no bed (MATCHING <-> ESCALATED, -> CANCELLED).
  * Returns false if the referral was no longer in `from` (someone else moved it first).
@@ -159,8 +184,19 @@ export async function transitionState(
   to: ReferralState,
   by: string,
   detail: string,
+  cancelMeta?: CancelMeta,
 ): Promise<boolean> {
   const at = new Date().toISOString();
+  const extraSet = cancelMeta
+    ? `, cancelReason = :cr, cancelledBy = :cb, cancelledAt = :at${cancelMeta.cancelReasonCode ? ', cancelReasonCode = :crc' : ''}`
+    : '';
+  const extraVals = cancelMeta
+    ? {
+        ':cr': cancelMeta.cancelReason,
+        ':cb': cancelMeta.cancelledBy,
+        ...(cancelMeta.cancelReasonCode ? { ':crc': cancelMeta.cancelReasonCode } : {}),
+      }
+    : {};
   try {
     await withTxnRetry(() =>
       ddb.send(
@@ -170,10 +206,10 @@ export async function transitionState(
               Update: {
                 TableName: TABLE,
                 Key: key.ref(id),
-                UpdateExpression: 'SET #state = :to, updatedAt = :at, GSI1SK = :g',
+                UpdateExpression: `SET #state = :to, updatedAt = :at, GSI1SK = :g${extraSet}`,
                 ConditionExpression: '#state = :from',
                 ExpressionAttributeNames: { '#state': 'state' },
-                ExpressionAttributeValues: { ':to': to, ':from': from, ':at': at, ':g': boardSortKey(to, at) },
+                ExpressionAttributeValues: { ':to': to, ':from': from, ':at': at, ':g': boardSortKey(to, at), ...extraVals },
               },
             },
             { Put: { TableName: TABLE, Item: eventItem(id, { at, from, to, by, detail }) } },

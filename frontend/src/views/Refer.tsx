@@ -1,12 +1,28 @@
 // Referring doctor (and hospital desk / control room): describe the patient, see ranked beds with
 // reasons, hold one, and follow the transfer. Losing a race falls through to the next hospital.
-import { useMemo, useRef, useState, type FormEvent } from 'react';
-import { PRIORITIES, WARDS, type Candidate, type MatchResult, type ScoreParts, type Needs, type Priority, type Referral, type Ward } from '@shared/types';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import {
+  CANCEL_REASONS,
+  CANCEL_REASON_LABELS,
+  PRIORITIES,
+  WARDS,
+  type Candidate,
+  type CancelReasonCode,
+  type Isbar,
+  type MatchResult,
+  type MedGiven,
+  type Needs,
+  type Priority,
+  type Referral,
+  type ScoreParts,
+  type Ward,
+} from '@shared/types';
 import type { User } from '../lib/auth';
 import { api, type TriageResult } from '../lib/api';
 import { DEPARTMENTS, EQUIPMENT, STATE_LABEL, WARD_NAMES, ago, cx, hhmm, isActive, minsUntil } from '../lib/format';
 import { useAction, useNow, usePoll } from '../lib/hooks';
 import { Btn, Countdown, Empty, ErrorLine, PriorityTag, Section, StateTrack } from '../components/ui';
+import { IsbarSheet } from '../components/IsbarSheet';
 
 const PRIORITY_HELP: Record<Priority, string> = {
   P1: 'Critical · minutes matter',
@@ -49,6 +65,9 @@ export function Refer({ user }: { user: User }) {
   const [current, setCurrent] = useState<Referral | null>(null);
   const [note, setNote] = useState('');
   const [ai, setAi] = useState<TriageResult | null>(null);
+  const [cancelOpen, setCancelOpen] = useState(false);
+  const [cancelCode, setCancelCode] = useState<CancelReasonCode>('PATIENT_STABILIZED');
+  const [cancelNote, setCancelNote] = useState('');
   const act = useAction();
   const now = useNow(15_000);
 
@@ -128,7 +147,14 @@ export function Refer({ user }: { user: User }) {
     await Promise.all([detail.refresh(), mine.refresh()]);
   };
   const skip = () => live && act.run('skip', after(() => api.skip(live.id)));
-  const cancel = () => live && act.run('cancel', after(() => api.cancel(live.id)));
+  const cancel = () =>
+    live &&
+    act.run('cancel', async () => {
+      await api.cancel(live.id, { reasonCode: cancelCode, reason: cancelNote.trim() || undefined });
+      setCancelOpen(false);
+      setCancelNote('');
+      await Promise.all([detail.refresh(), mine.refresh()]);
+    });
 
   function startNew() {
     setF(BLANK);
@@ -279,13 +305,64 @@ export function Refer({ user }: { user: User }) {
                   Won't be offered again (declined or no answer): {excluded.map((h) => names[h] ?? h).join(', ')}
                 </p>
               )}
-              {open_ && (
-                <div className="mt-5 flex flex-wrap gap-2">
-                  {live.state === 'SOFT_HOLD' && (
-                    <Btn variant="ghost" busy={act.busy === 'skip'} disabled={!!act.busy} onClick={skip}>Try next hospital now</Btn>
+              {live.state === 'CANCELLED' && (
+                <p className="mt-5 border-l-2 border-crit bg-crit/5 px-3 py-2 text-[13px]">
+                  <b className="text-crit">Cancelled</b>
+                  {live.cancelReason ? `: ${live.cancelReason}` : '.'}
+                  {live.cancelledBy && (
+                    <span className="ml-1 text-ink-3">
+                      (by {live.cancelledBy}
+                      {live.cancelledAt ? ` at ${hhmm(live.cancelledAt)}` : ''})
+                    </span>
                   )}
-                  <Btn variant="danger" busy={act.busy === 'cancel'} disabled={!!act.busy} onClick={cancel}>Cancel referral</Btn>
+                </p>
+              )}
+              {open_ && (
+                <div className="mt-5 space-y-3">
+                  <div className="flex flex-wrap gap-2">
+                    {live.state === 'SOFT_HOLD' && (
+                      <Btn variant="ghost" busy={act.busy === 'skip'} disabled={!!act.busy} onClick={skip}>Try next hospital now</Btn>
+                    )}
+                    {!cancelOpen && (
+                      <Btn variant="danger" disabled={!!act.busy} onClick={() => setCancelOpen(true)}>Cancel referral</Btn>
+                    )}
+                  </div>
+                  {cancelOpen && (
+                    <div className="border-l-[3px] border-crit bg-crit/5 p-3 text-[13px]">
+                      <p className="label mb-2 !text-crit">Why are you cancelling? (shown to receiving desk &amp; crew)</p>
+                      <div className="flex flex-col gap-2 sm:flex-row">
+                        <select value={cancelCode} onChange={(e) => setCancelCode(e.target.value as CancelReasonCode)} aria-label="Cancel reason">
+                          {CANCEL_REASONS.map((code) => (
+                            <option key={code} value={code}>{CANCEL_REASON_LABELS[code]}</option>
+                          ))}
+                        </select>
+                        <input
+                          className="flex-1"
+                          placeholder="Optional detail (e.g. SpO₂ improved to 96%)"
+                          value={cancelNote}
+                          onChange={(e) => setCancelNote(e.target.value)}
+                        />
+                      </div>
+                      <div className="mt-2 flex gap-2">
+                        <Btn variant="danger" busy={act.busy === 'cancel'} disabled={!!act.busy} onClick={cancel}>Confirm cancel</Btn>
+                        <Btn variant="quiet" disabled={!!act.busy} onClick={() => setCancelOpen(false)}>Keep referral</Btn>
+                      </div>
+                    </div>
+                  )}
                 </div>
+              )}
+              {detail.data && (
+                <IsbarEditor
+                  referral={live}
+                  isbar={detail.data.isbar ?? null}
+                  fromName={names[live.fromHospitalId] ?? live.fromHospitalId}
+                  toName={live.toHospitalId ? names[live.toHospitalId] ?? live.toHospitalId : undefined}
+                  editable={!!open_}
+                  onSave={async (body) => {
+                    await api.saveIsbar(live.id, body);
+                    await detail.refresh();
+                  }}
+                />
               )}
               {detail.data && <EventLog events={detail.data.events} />}
             </Section>
@@ -308,6 +385,17 @@ export function Refer({ user }: { user: User }) {
                           <div className="flex items-baseline gap-3">
                             <span className="font-semibold">{c.name}</span>
                             <span className="num text-[13px] text-ink-2">{c.score.toFixed(2)}</span>
+                            {c.etaSource && (
+                              <span
+                                className={cx(
+                                  'px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide',
+                                  c.etaSource === 'road' ? 'bg-free/15 text-free' : 'bg-sheet text-ink-3',
+                                )}
+                                title={c.etaSource === 'road' ? 'Ranked using road traffic time' : 'Straight-line estimate fallback'}
+                              >
+                                {c.etaSource === 'road' ? 'road ETA' : 'est.'}
+                              </span>
+                            )}
                           </div>
                           <p className="text-[13px] text-ink-2">{c.why}</p>
                           <ScoreBar c={c} w={match.weights ?? DEFAULT_WEIGHTS} />
@@ -487,6 +575,141 @@ function ScoreKey({ w, priority }: { w: ScoreParts; priority: Priority }) {
   );
 }
 
+function IsbarEditor({
+  referral,
+  isbar,
+  fromName,
+  toName,
+  editable,
+  onSave,
+}: {
+  referral: Referral;
+  isbar: Isbar | null;
+  fromName: string;
+  toName?: string;
+  editable: boolean;
+  onSave: (body: { situation: string; background: string; assessment: string; recommendation: string; medsGiven: Omit<MedGiven, 'by'>[] }) => Promise<void>;
+}) {
+  const [open, setOpen] = useState(false);
+  const [situation, setSituation] = useState('');
+  const [background, setBackground] = useState('');
+  const [assessment, setAssessment] = useState('');
+  const [recommendation, setRecommendation] = useState('');
+  const [meds, setMeds] = useState<Omit<MedGiven, 'by'>[]>([]);
+  const [drug, setDrug] = useState('');
+  const [dose, setDose] = useState('');
+  const [route, setRoute] = useState('');
+  const [saved, setSaved] = useState(false);
+  const act = useAction();
+
+  useEffect(() => {
+    setSituation(isbar?.situation ?? `${referral.priority} · ${referral.patient.label}`);
+    setBackground(isbar?.background ?? (referral.patient.notes ?? ''));
+    setAssessment(
+      isbar?.assessment ??
+        [
+          referral.patient.spo2 !== undefined ? `SpO₂ ${referral.patient.spo2}%` : null,
+          referral.patient.rr !== undefined ? `RR ${referral.patient.rr}/min` : null,
+          `needs ${referral.needs.ward}${referral.needs.equipment.length ? ' + ' + referral.needs.equipment.join(', ') : ''}`,
+        ]
+          .filter(Boolean)
+          .join(' · '),
+    );
+    setRecommendation(isbar?.recommendation ?? '');
+    setMeds(isbar?.medsGiven ?? []);
+    setSaved(false);
+  }, [referral.id, isbar?.updatedAt]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const addMed = () => {
+    if (!drug.trim() || !dose.trim()) return;
+    setMeds((prev) => [...prev, { id: crypto.randomUUID(), drug: drug.trim(), dose: dose.trim(), route: route.trim() || undefined, at: new Date().toISOString() }]);
+    setDrug('');
+    setDose('');
+    setRoute('');
+    setSaved(false);
+  };
+
+  const save = (e: FormEvent) => {
+    e.preventDefault();
+    act.run('isbar', async () => {
+      await onSave({ situation, background, assessment, recommendation, medsGiven: meds });
+      setSaved(true);
+    });
+  };
+
+  return (
+    <div className="mt-6 border-t border-rule pt-4">
+      <div className="flex items-center justify-between gap-2">
+        <p className="label !text-ink-2">
+          Clinical handover (ISBAR)
+          {isbar && <span className="ml-2 font-normal text-ink-3">updated {hhmm(isbar.updatedAt)}</span>}
+        </p>
+        <Btn variant="quiet" onClick={() => setOpen((v) => !v)}>
+          {open ? 'Hide' : editable ? 'Edit handover sheet' : 'View handover sheet'}
+        </Btn>
+      </div>
+      {open && (
+        <div className="mt-3 space-y-4">
+          {editable ? (
+            <form onSubmit={save} className="space-y-3 bg-sheet p-4 text-[13px]">
+              <label className="block">
+                <span className="label mb-1 block">S · Situation</span>
+                <textarea className="w-full" rows={2} value={situation} onChange={(e) => { setSituation(e.target.value); setSaved(false); }} />
+              </label>
+              <label className="block">
+                <span className="label mb-1 block">B · Background</span>
+                <textarea className="w-full" rows={2} value={background} onChange={(e) => { setBackground(e.target.value); setSaved(false); }} />
+              </label>
+              <label className="block">
+                <span className="label mb-1 block">A · Assessment (vitals / current state)</span>
+                <textarea className="w-full" rows={2} value={assessment} onChange={(e) => { setAssessment(e.target.value); setSaved(false); }} />
+              </label>
+              <label className="block">
+                <span className="label mb-1 block">R · Recommendation (what receiving team should prepare)</span>
+                <textarea className="w-full" rows={2} value={recommendation} onChange={(e) => { setRecommendation(e.target.value); setSaved(false); }} />
+              </label>
+
+              <div className="border-t border-rule pt-3">
+                <p className="label mb-2">Meds given at {fromName}</p>
+                {meds.length > 0 && (
+                  <ul className="mb-2 space-y-1">
+                    {meds.map((m) => (
+                      <li key={m.id} className="flex items-center justify-between gap-2 bg-paper px-2 py-1">
+                        <span>
+                          <b>{m.drug}</b> {m.dose}
+                          {m.route ? ` (${m.route})` : ''}
+                          <span className="num ml-2 text-xs text-ink-3">{hhmm(m.at)}</span>
+                        </span>
+                        <button type="button" className="text-xs text-crit hover:underline" onClick={() => { setMeds((p) => p.filter((x) => x.id !== m.id)); setSaved(false); }}>
+                          remove
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <div className="flex flex-wrap gap-2">
+                  <input className="min-w-[140px] flex-1" placeholder="Drug (e.g. Salbutamol neb)" value={drug} onChange={(e) => setDrug(e.target.value)} />
+                  <input className="w-28" placeholder="Dose (2.5 mg)" value={dose} onChange={(e) => setDose(e.target.value)} />
+                  <input className="w-24" placeholder="Route (IV/IM)" value={route} onChange={(e) => setRoute(e.target.value)} />
+                  <Btn type="button" variant="ghost" onClick={addMed} disabled={!drug.trim() || !dose.trim()}>Add med</Btn>
+                </div>
+              </div>
+
+              <ErrorLine>{act.error}</ErrorLine>
+              <div className="flex items-center gap-3 pt-1">
+                <Btn type="submit" variant="primary" busy={!!act.busy}>Save handover sheet</Btn>
+                {saved && <span className="text-xs text-free">Saved &amp; shared with crew and receiving desk</span>}
+              </div>
+            </form>
+          ) : null}
+
+          <IsbarSheet referral={referral} isbar={isbar} fromName={fromName} toName={toName} printable />
+        </div>
+      )}
+    </div>
+  );
+}
+
 function EventLog({ events }: { events: { at: string; from: string | null; to: string; by: string; detail?: string }[] }) {
   return (
     <div className="mt-6">
@@ -530,6 +753,9 @@ export function ReferralTable({ rows, names, onOpen, selected }: { rows: Referra
               <td className="py-2 pr-3">{r.toHospitalId ? names[r.toHospitalId] ?? r.toHospitalId : '—'}</td>
               <td className={cx('py-2 pr-3 font-semibold', r.state === 'SOFT_HOLD' && 'text-held', r.state === 'HANDED_OVER' && 'text-free', r.state === 'ESCALATED' && 'text-crit')}>
                 {STATE_LABEL[r.state]}
+                {r.state === 'CANCELLED' && r.cancelReason && (
+                  <div className="text-[11px] font-normal text-ink-3">{r.cancelReason}</div>
+                )}
                 {r.watch && (
                   <span className={cx('ml-2 px-1.5 py-0.5 text-[11px] font-semibold', r.watch.level === 2 ? 'bg-crit text-white' : 'text-held shadow-[inset_0_0_0_1px_var(--held)]')}>
                     {r.watch.message}

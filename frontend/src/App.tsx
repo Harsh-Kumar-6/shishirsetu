@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { getSession, onSession, signOut, type Session, type User } from './lib/auth';
+import { getSession, IS_DEMO, onSession, signOut, type Session, type User } from './lib/auth';
+import { resetDemoDb } from './lib/demoApi';
 import { clock, cx } from './lib/format';
 import { useNow } from './lib/hooks';
 import { useLiveStatus } from './lib/live';
@@ -77,6 +78,15 @@ function Shell({ user }: { user: User }) {
             ))}
           </nav>
           <div className="ml-auto flex items-center gap-5 text-[13px]">
+            {IS_DEMO && (
+              <button
+                onClick={resetDemoDb}
+                className="label border border-held px-1.5 py-0.5 !text-held hover:bg-held/10"
+                title="Local demo mode (no AWS). Click to reset seeded data."
+              >
+                Demo · reset
+              </button>
+            )}
             <span className="label flex items-center gap-1.5" title={live === 'live' ? 'Live updates connected' : 'Live updates offline; refreshing every few seconds'}>
               <span className={cx('size-2 rounded-full', live === 'live' ? 'bg-free' : live === 'connecting' ? 'bg-held' : 'bg-ink-3')} />
               {live === 'live' ? 'Live' : live === 'connecting' ? 'Connecting' : 'Polling'}

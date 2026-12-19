@@ -6,7 +6,8 @@ import { HttpError, parseBody, pathParam, router } from '../lib/http';
 import { consumeHold, placeHold, releaseHold, transitionWithHold } from '../lib/holds';
 import { getOfferToken, getReferral, getReferralDetail, transitionState } from '../lib/referrals';
 import { signalOffer, stopSaga } from '../lib/saga';
-import { HoldSchema } from '../shared/schemas';
+import { CancelReferralSchema, HoldSchema } from '../shared/schemas';
+import { CANCEL_REASON_LABELS } from '../shared/types';
 
 export const handler = router({
   /** Control-room override (and the race test): hold a bed at a named hospital directly. */
@@ -71,17 +72,33 @@ export const handler = router({
     const id = pathParam(ev, 'id');
     const ref = await getReferral(id);
     await authorize(auth, 'ReleaseHold', { referral: ref });
-    const r = await releaseHold(id, auth.username, 'referral cancelled', 'CANCELLED');
+    const b = ev.body ? parseBody(ev, CancelReferralSchema) : {};
+    const label = b.reasonCode ? CANCEL_REASON_LABELS[b.reasonCode] : '';
+    const extra = b.reason?.trim() ?? '';
+    const reasonText = [label, extra].filter(Boolean).join(' — ') || 'Referral cancelled';
+    const cancelMeta = { cancelReason: reasonText, cancelReasonCode: b.reasonCode, cancelledBy: auth.username };
+    const detail = `cancelled · ${reasonText}`;
+    const r = await releaseHold(id, auth.username, detail, 'CANCELLED', { cancelMeta });
     if (!r.released) {
       const ok =
-        (await transitionState(id, 'MATCHING', 'CANCELLED', auth.username, 'referral cancelled')) ||
-        (await transitionState(id, 'ESCALATED', 'CANCELLED', auth.username, 'referral cancelled'));
+        (await transitionState(id, 'MATCHING', 'CANCELLED', auth.username, detail, cancelMeta)) ||
+        (await transitionState(id, 'ESCALATED', 'CANCELLED', auth.username, detail, cancelMeta));
       if (!ok && r.state !== 'CANCELLED') {
         throw new HttpError(409, 'BAD_STATE', `Referral is ${r.state}; cannot cancel`, { state: r.state });
       }
     }
-    await stopSaga(ref.sagaRun ?? id, `cancelled by ${auth.username}`);
-    if (ref.ambulanceId) await freeAmbulance(ref.ambulanceId, id);
+    await stopSaga(ref.sagaRun ?? id, `cancelled by ${auth.username}: ${reasonText}`);
+    if (ref.ambulanceId) {
+      await freeAmbulance(ref.ambulanceId, id, {
+        kind: 'CANCELLED',
+        refId: id,
+        patientLabel: ref.patient.label,
+        reason: reasonText,
+        reasonCode: b.reasonCode,
+        by: auth.username,
+        at: new Date().toISOString(),
+      });
+    }
     return getReferralDetail(id);
   },
 

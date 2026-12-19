@@ -47,12 +47,20 @@ export function estimateEta(from: Origin, to: Origin) {
   return { distanceKm, etaMin: Math.max(3, Math.round((distanceKm / CITY_KMH) * 60)) };
 }
 
+export interface EtaOverride {
+  etaMin: number;
+  distanceKm: number;
+  source: 'road' | 'estimate';
+}
+
 export interface MatchOptions {
   now?: Date;
   /** Hospital the patient is leaving; never offered as a destination. */
   excludeHospitalIds?: string[];
   /** Forecast occupancy (0..1) in 6 h per hospital+ward, from the surge forecaster (Tier 3). */
   forecast6h?: Record<string, number>;
+  /** Real road travel times keyed by hospitalId (from Amazon Location Service). */
+  etaOverrides?: Record<string, EtaOverride>;
   priority?: Priority;
   limit?: number;
 }
@@ -104,7 +112,9 @@ export function rankHospitals(
     }
 
     // ---- score
-    const { distanceKm, etaMin } = estimateEta(origin, h);
+    const over = opts.etaOverrides?.[h.id];
+    const { distanceKm, etaMin } = over ?? estimateEta(origin, h);
+    const etaSource = over?.source ?? 'estimate';
     const occupancyNow = (cap.occupied + cap.held) / cap.total;
     const load6h = opts.forecast6h?.[`${h.id}#${needs.ward}`] ?? occupancyNow;
     const parts: ScoreParts = {
@@ -119,7 +129,7 @@ export function rankHospitals(
     const score = (Object.keys(weights) as (keyof ScoreParts)[]).reduce((s, k) => s + weights[k] * parts[k], 0);
 
     const why = [
-      `${etaMin} min`,
+      `${etaMin} min${etaSource === 'road' ? ' by road' : ''}`,
       `${cap.available} ${needs.ward} free`,
       dept && deptOnDuty ? `${dept.name.toLowerCase()} on duty` : null,
       load6h >= 0.85 ? `fills up soon (${Math.round(load6h * 100)}% in 6 h)` : null,
@@ -132,6 +142,7 @@ export function rankHospitals(
       name: h.name,
       etaMin,
       distanceKm: round2(distanceKm),
+      etaSource,
       available: cap.available,
       score: round2(score),
       parts: Object.fromEntries(Object.entries(parts).map(([k, v]) => [k, round2(v)])) as unknown as ScoreParts,

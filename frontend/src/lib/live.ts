@@ -1,7 +1,8 @@
 // One shared AppSync Events WebSocket for the whole app. Messages are tiny "X changed" signals;
 // screens re-fetch what they show. If the socket drops, polling keeps everything correct.
 import { useSyncExternalStore } from 'react';
-import { getSession, idToken, onSession } from './auth';
+import { getSession, idToken, IS_DEMO, onSession } from './auth';
+import { onDemoLive } from './demoApi';
 
 const HTTP = import.meta.env.VITE_EVENTS_HTTP as string | undefined;
 const REALTIME = import.meta.env.VITE_EVENTS_REALTIME as string | undefined;
@@ -32,7 +33,15 @@ function setStatus(s: Status) {
 const b64url = (o: unknown) =>
   btoa(JSON.stringify(o)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 
+let demoUnsub: (() => void) | null = null;
+
 async function connect() {
+  if (IS_DEMO) {
+    if (!getSession() || demoUnsub) return;
+    demoUnsub = onDemoLive((m) => handlers.forEach((h) => h(m)));
+    setStatus('live');
+    return;
+  }
   if (!HTTP || !REALTIME || !getSession() || ws) return;
   setStatus('connecting');
   let token: string;
@@ -84,6 +93,10 @@ async function connect() {
 }
 
 function disconnect() {
+  if (demoUnsub) {
+    demoUnsub();
+    demoUnsub = null;
+  }
   if (retryTimer) clearTimeout(retryTimer);
   ws?.close();
   ws = null;

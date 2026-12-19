@@ -6,7 +6,7 @@ import { unmarshall } from '@aws-sdk/util-dynamodb';
 import type { Hold, ReferralState, Ward } from '../shared/types';
 import { ddb, key, TABLE, withTxnRetry } from './ddb';
 import { HttpError } from './http';
-import { boardSortKey, eventItem, getReferral } from './referrals';
+import { boardSortKey, eventItem, getReferral, type CancelMeta } from './referrals';
 
 export const HOLD_SECONDS = 180; // 3-minute offer window
 
@@ -151,6 +151,8 @@ export interface ReleaseOptions {
   onlyFrom?: ReferralState[];
   /** Never offer this hospital to this referral again (it declined or did not answer). */
   excludeHospital?: boolean;
+  /** Recorded on the referral header when cancelling. */
+  cancelMeta?: CancelMeta;
 }
 
 export async function releaseHold(
@@ -171,6 +173,16 @@ export async function releaseHold(
     const exclude = opts.excludeHospital
       ? { expr: ', excluded = list_append(if_not_exists(excluded, :empty), :ex)', vals: { ':empty': [], ':ex': [hold.hospitalId] } }
       : { expr: '', vals: {} };
+    const cancelExpr = opts.cancelMeta
+      ? `, cancelReason = :cr, cancelledBy = :cb, cancelledAt = :at${opts.cancelMeta.cancelReasonCode ? ', cancelReasonCode = :crc' : ''}`
+      : '';
+    const cancelVals = opts.cancelMeta
+      ? {
+          ':cr': opts.cancelMeta.cancelReason,
+          ':cb': opts.cancelMeta.cancelledBy,
+          ...(opts.cancelMeta.cancelReasonCode ? { ':crc': opts.cancelMeta.cancelReasonCode } : {}),
+        }
+      : {};
     const at = new Date().toISOString();
     try {
       await ddb.send(
@@ -206,7 +218,7 @@ export async function releaseHold(
               Update: {
                 TableName: TABLE,
                 Key: key.ref(refId),
-                UpdateExpression: `SET #state = :next, updatedAt = :at, GSI1SK = :g${exclude.expr} REMOVE toHospitalId, offerToken`,
+                UpdateExpression: `SET #state = :next, updatedAt = :at, GSI1SK = :g${exclude.expr}${cancelExpr} REMOVE toHospitalId, offerToken`,
                 ConditionExpression: '#state = :from',
                 ExpressionAttributeNames: { '#state': 'state' },
                 ExpressionAttributeValues: {
@@ -215,6 +227,7 @@ export async function releaseHold(
                   ':at': at,
                   ':g': boardSortKey(nextState, at),
                   ...exclude.vals,
+                  ...cancelVals,
                 },
               },
             },
