@@ -4,6 +4,9 @@ dist/
 *.env
 .env*
 !.env.example
+# env files saved without the leading dot (e.g. browser downloads)
+env.*
+!env.example
 
 # personal notes, not for the repo
 TESTING.md
