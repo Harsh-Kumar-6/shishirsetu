@@ -124,7 +124,7 @@ Resources:
     Type: AWS::Cognito::UserPoolGroup
     Properties: { UserPoolId: !Ref UserPool, GroupName: ControlRoom, Description: District control room }
 
-  # ---------- permissions (section 03): Cedar policies in Amazon Verified Permissions
+  # ---------- permissions: Cedar policies in Amazon Verified Permissions
   PolicyStore:
     Type: AWS::VerifiedPermissions::PolicyStore
     Properties:
@@ -387,7 +387,7 @@ Resources:
       BuildMethod: esbuild
       BuildProperties: { Minify: true, Target: es2022, Sourcemap: true, EntryPoints: [src/handlers/copilot.ts] }
 
-  # ---------- referral saga (section 06): match -> hold -> offer -> next hospital on decline / timeout
+  # ---------- referral saga: match -> hold -> offer -> next hospital on decline / timeout
   SagaFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -636,7 +636,7 @@ Resources:
           Done:
             Type: Succeed
 
-  # ---------- live push (section 10): table change -> Streams -> Pipes (filter) -> bus -> broadcaster -> AppSync Events
+  # ---------- live push: table change -> Streams -> Pipes (filter) -> bus -> broadcaster -> AppSync Events
   Bus:
     Type: AWS::Events::EventBus
     Properties:
@@ -762,7 +762,7 @@ Resources:
       BranchName: main
       Stage: PRODUCTION
 
-  # ---------- alerts (section 10/14): bus rules + watchdog -> district feed + SNS
+  # ---------- alerts: bus rules + watchdog -> district feed + SNS
   AlertsTopic:
     Type: AWS::SNS::Topic
     Properties:

@@ -1,4 +1,4 @@
-// Matching engine (section 09): hard filters first, then an explainable weighted score.
+// Matching engine: hard filters first, then an explainable weighted score.
 // Pure function over a district snapshot so it is cheap to test and to run inside the saga.
 import type { Candidate, Hospital, MatchResult, Needs, Priority, ScoreParts } from '../shared/types';
 
@@ -41,7 +41,7 @@ export function haversineKm(a: Origin, b: Origin): number {
   return 2 * R * Math.asin(Math.sqrt(h));
 }
 
-/** Straight-line ETA estimate. Location Service road ETAs replace this for the top candidates (Tier 2). */
+/** Straight-line ETA estimate. Location Service road ETAs replace this for the top candidates (see matchRoad.ts). */
 export function estimateEta(from: Origin, to: Origin) {
   const distanceKm = haversineKm(from, to) * ROAD_FACTOR;
   return { distanceKm, etaMin: Math.max(3, Math.round((distanceKm / CITY_KMH) * 60)) };
@@ -57,7 +57,7 @@ export interface MatchOptions {
   now?: Date;
   /** Hospital the patient is leaving; never offered as a destination. */
   excludeHospitalIds?: string[];
-  /** Forecast occupancy (0..1) in 6 h per hospital+ward, from the surge forecaster (Tier 3). */
+  /** Forecast occupancy (0..1) in 6 h per hospital+ward, from the surge forecaster. */
   forecast6h?: Record<string, number>;
   /** Real road travel times keyed by hospitalId (from Amazon Location Service). */
   etaOverrides?: Record<string, EtaOverride>;

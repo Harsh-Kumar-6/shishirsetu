@@ -1,4 +1,4 @@
-// Control-room copilot (section 13): a small tool-using agent on Bedrock (Amazon Nova).
+// Control-room copilot: a small tool-using agent on Bedrock (Amazon Nova).
 // READ-ONLY by design: every tool only looks things up. The copilot can't hold beds, dispatch,
 // or change anything; it tells the operator which button to press instead.
 // Every number it says must come from a tool result; the UI shows which tools it used.

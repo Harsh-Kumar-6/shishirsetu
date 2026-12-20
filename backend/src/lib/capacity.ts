@@ -147,7 +147,7 @@ export async function adjustCapacity(
     if (cur.Item.occupied < -occupiedDelta) {
       throw new HttpError(409, 'NEGATIVE', 'Occupied beds cannot go below zero');
     }
-    // A walk-in took a bed that is promised to an incoming referral: over-commit (Tier 2 protocol).
+    // A walk-in took a bed that is promised to an incoming referral: over-commit.
     throw new HttpError(409, 'OVER_COMMIT', 'Not enough free beds; the remaining beds are held for incoming referrals', {
       available: cur.Item.available,
       held: cur.Item.held,

@@ -1,4 +1,4 @@
-// Race simulator (section 07): N referrals grab the last K beds of one ward at the same moment.
+// Race simulator: N referrals grab the last K beds of one ward at the same moment.
 // Passes only if exactly K win, the rest are told NO_BED, and total = occupied + held + available.
 //
 //   npm run race -- --racers 500 --beds 1           # direct: 500 truly simultaneous DynamoDB transactions

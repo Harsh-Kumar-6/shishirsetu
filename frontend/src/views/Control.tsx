@@ -291,7 +291,7 @@ const pct = (x: number) => `${Math.round(x * 100)}%`;
 const tone = (x: number) => (x >= 0.95 ? 'text-crit' : x >= 0.85 ? 'text-held' : 'text-ink');
 const RISK_LABEL = { normal: 'Normal', raised: 'Raised', high: 'High', severe: 'Severe' } as const;
 
-/** Section 12: live air + cold -> respiratory risk -> which wards fill up next. Plus a what-if. */
+/** Live air + cold -> respiratory risk -> which wards fill up next. Plus a what-if. */
 function SurgeOutlook({ hospitals }: { hospitals: Hospital[] }) {
   const live = usePoll(() => api.forecast(), 60_000, [], (m) => m.t === 'forecast');
   const act = useAction();
@@ -420,7 +420,7 @@ function Rich({ text }: { text: string }) {
   return <>{text.split(/(\*\*[^*]+\*\*)/g).map((p, i) => (p.startsWith('**') ? <b key={i}>{p.slice(2, -2)}</b> : <Fragment key={i}>{p}</Fragment>))}</>;
 }
 
-/** Section 13: ask the board in plain language. Read-only answers from live data; the map highlights them. */
+/** Ask the board in plain language. Read-only answers from live data; the map highlights them. */
 function Copilot({ onHighlight }: { onHighlight: (h: CopilotAnswer['highlights'] | null) => void }) {
   const [q, setQ] = useState('');
   const [turns, setTurns] = useState<{ q: string; a?: CopilotAnswer; error?: string }[]>([]);

@@ -1,4 +1,4 @@
-// The race-free bed hold (sections 07 and 08 of the approach doc).
+// The race-free bed hold.
 // Every change to a hold is ONE DynamoDB transaction over: the ward's counters, the hold row,
 // the referral's state and an event row. Either all four change or none do.
 import { GetCommand, TransactWriteCommand } from '@aws-sdk/lib-dynamodb';

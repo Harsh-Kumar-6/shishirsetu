@@ -15,7 +15,7 @@ describe('parseGroups', () => {
   });
 });
 
-describe('isAllowed (section 03 table)', () => {
+describe('isAllowed (role rules)', () => {
   it('a hospital desk can only edit its own capacity', () => {
     expect(isAllowed(user(['HospitalDesk'], 'C'), 'UpdateCapacity', { hospitalId: 'C' })).toBe(true);
     expect(isAllowed(user(['HospitalDesk'], 'C'), 'UpdateCapacity', { hospitalId: 'D' })).toBe(false);

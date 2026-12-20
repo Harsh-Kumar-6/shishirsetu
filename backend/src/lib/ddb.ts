@@ -8,7 +8,7 @@ export const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}), {
 export const TABLE = process.env.TABLE_NAME ?? '';
 export const DISTRICT = process.env.DISTRICT ?? 'north';
 
-/** Single-table keys. See section 11 of the approach doc. */
+/** Single-table keys. */
 export const key = {
   hosp: (id: string) => ({ PK: `HOSP#${id}`, SK: 'META' }),
   cap: (id: string, ward: string) => ({ PK: `HOSP#${id}`, SK: `CAP#${ward}` }),

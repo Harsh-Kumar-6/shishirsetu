@@ -1,4 +1,4 @@
-// Over-commit protocol (section 08): a walk-in needs a bed, but every free bed is held for incoming
+// Over-commit protocol: a walk-in needs a bed, but every free bed is held for incoming
 // referrals. Give the walk-in the hold that is furthest from arriving, and reroute that referral.
 // One transaction: the bed moves held -> occupied, the hold is released, the referral goes back to
 // MATCHING with this hospital excluded. Then matching restarts (keeping its ambulance if it has one).
