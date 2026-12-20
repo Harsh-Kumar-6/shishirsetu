@@ -1,13 +1,20 @@
 // Crew outbox: actions taken with no network are kept on the phone and sent, in order, when it's back.
 // Server side, replays are safe: a status the transfer already passed is accepted as a no-op.
 import { useSyncExternalStore } from 'react';
+import type { EnRouteKind } from '@shared/types';
 import { api, ApiError } from './api';
 
-type Kind = 'status' | 'location';
+type Kind = 'status' | 'location' | 'isbar';
 interface Item {
   id: string;
   kind: Kind;
-  body: { to?: 'PICKED_UP' | 'IN_TRANSIT' | 'ARRIVED'; lat?: number; lng?: number; at: string };
+  body: {
+    to?: 'PICKED_UP' | 'IN_TRANSIT' | 'ARRIVED';
+    lat?: number;
+    lng?: number;
+    isbar?: { id: string; kind: EnRouteKind; text: string; spo2?: number; rr?: number };
+    at: string;
+  };
 }
 
 let owner = '';
@@ -53,6 +60,7 @@ const isNetwork = (e: unknown) => !(e instanceof ApiError);
 
 async function deliver(it: Item) {
   if (it.kind === 'status') return api.crewStatus(it.body.to!, it.body.at);
+  if (it.kind === 'isbar') return api.crewLogIsbar({ ...it.body.isbar!, at: it.body.at });
   return api.crewLocation(it.body.lat!, it.body.lng!, it.body.at);
 }
 
@@ -84,7 +92,7 @@ export async function flush() {
         lastError = null;
       } catch (e) {
         if (isNetwork(e)) break; // still offline: try later
-        lastError = `${items[0].kind === 'status' ? items[0].body.to : 'location'} was rejected: ${(e as Error).message}`;
+        lastError = `${items[0].kind === 'status' ? items[0].body.to : items[0].kind} was rejected: ${(e as Error).message}`;
       }
       items.shift();
       persist();

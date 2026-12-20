@@ -6,8 +6,10 @@ import { getHospital } from '../lib/capacity';
 import { authorize } from '../lib/authz';
 import { HttpError, parseBody, router, type Auth } from '../lib/http';
 import { transitionWithHold } from '../lib/holds';
+import { appendEnRouteEntry, getIsbar } from '../lib/isbar';
 import { getReferral } from '../lib/referrals';
 import { roadEta } from '../lib/routes';
+import { EnRouteEntrySchema } from '../shared/schemas';
 import type { AmbulanceStatus, ReferralState } from '../shared/types';
 
 const NEXT: Record<string, { from: ReferralState[]; unit: AmbulanceStatus; label: string }> = {
@@ -60,14 +62,30 @@ export const handler = router({
 
   'GET /crew/me': async (_ev, auth) => {
     const unit = await myUnit(auth);
-    if (!unit.refId) return { ambulance: unit, referral: null };
-    const referral = await getReferral(unit.refId);
+    if (!unit.refId) return { ambulance: unit, referral: null, isbar: null };
+    const [referral, isbar] = await Promise.all([getReferral(unit.refId), getIsbar(unit.refId)]);
     const [from, to] = await Promise.all([
       getHospital(referral.fromHospitalId),
       referral.toHospitalId ? getHospital(referral.toHospitalId) : Promise.resolve(null),
     ]);
     const place = (h: typeof from | null) => h && { id: h.id, name: h.name, lat: h.lat, lng: h.lng };
-    return { ambulance: unit, referral, from: place(from), to: place(to) };
+    return { ambulance: unit, referral, from: place(from), to: place(to), isbar };
+  },
+
+  'POST /crew/isbar': async (ev, auth) => {
+    const unit = await myUnit(auth);
+    if (!unit.refId) throw new HttpError(409, 'NO_JOB', 'No transfer assigned to this unit');
+    const b = parseBody(ev, EnRouteEntrySchema);
+    const isbar = await appendEnRouteEntry(unit.refId, {
+      id: b.id,
+      kind: b.kind,
+      text: b.text,
+      spo2: b.spo2,
+      rr: b.rr,
+      at: b.at ?? new Date().toISOString(),
+      by: auth.username,
+    });
+    return { isbar };
   },
 
   'POST /crew/status': async (ev, auth) => {

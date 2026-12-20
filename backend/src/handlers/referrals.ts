@@ -1,9 +1,10 @@
 // Referrals: create (after the doctor confirms triage), list for the board, read one with its history.
 import { allowed, authorize } from '../lib/authz';
 import { HttpError, parseBody, pathParam, router } from '../lib/http';
-import { createReferral, getReferralDetail, listReferrals, newReferralId, transitionState } from '../lib/referrals';
+import { saveIsbar } from '../lib/isbar';
+import { createReferral, getReferral, getReferralDetail, listReferrals, newReferralId, transitionState } from '../lib/referrals';
 import { startSaga } from '../lib/saga';
-import { CreateReferralSchema } from '../shared/schemas';
+import { CreateReferralSchema, IsbarSchema } from '../shared/schemas';
 import type { Referral } from '../shared/types';
 
 export const handler = router({
@@ -54,5 +55,14 @@ export const handler = router({
     const detail = await getReferralDetail(pathParam(ev, 'id'));
     await authorize(auth, 'ReadReferral', { referral: detail.referral });
     return detail;
+  },
+
+  'POST /referrals/{id}/isbar': async (ev, auth) => {
+    const id = pathParam(ev, 'id');
+    const ref = await getReferral(id);
+    await authorize(auth, 'ReleaseHold', { referral: ref });
+    const b = parseBody(ev, IsbarSchema);
+    const isbar = await saveIsbar(id, b, auth.username);
+    return { isbar };
   },
 });

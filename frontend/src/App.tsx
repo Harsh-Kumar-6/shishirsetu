@@ -4,7 +4,7 @@ import { clock, cx } from './lib/format';
 import { useNow } from './lib/hooks';
 import { useLiveStatus } from './lib/live';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { Wordmark } from './components/ui';
+import { BackBtn, Wordmark } from './components/ui';
 import { Control } from './views/Control';
 import { Crew } from './views/Crew';
 import { Desk } from './views/Desk';
@@ -47,10 +47,44 @@ export default function App() {
 function Shell({ user }: { user: User }) {
   const tabs = tabsFor(user);
   const [tab, setTab] = useState<Tab>(tabs[0].id);
+  const [tabHistory, setTabHistory] = useState<Tab[]>([]);
   const [theme, setTheme] = useState<Theme>(themeFor(user));
   const now = useNow(1000);
   const live = useLiveStatus();
   const role = user.roles.includes('ControlRoom') ? 'ControlRoom' : user.roles[0];
+
+  useEffect(() => {
+    window.history.replaceState({ tab: tabs[0].id }, '');
+    const onPop = (e: PopStateEvent) => {
+      const next = e.state?.tab as Tab | undefined;
+      if (next && tabs.some((t) => t.id === next)) {
+        setTab(next);
+        setTabHistory((h) => (h[h.length - 1] === next ? h.slice(0, -1) : h));
+      }
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user.username]);
+
+  function navigateTab(next: Tab) {
+    if (next === tab) return;
+    setTabHistory((h) => [...h, tab]);
+    setTab(next);
+    window.history.pushState({ tab: next }, '');
+  }
+
+  function goBackTab() {
+    setTabHistory((h) => {
+      if (!h.length) return h;
+      const prev = h[h.length - 1];
+      setTab(prev);
+      window.history.replaceState({ tab: prev }, '');
+      return h.slice(0, -1);
+    });
+  }
+
+  const prevTab = tabHistory.length ? tabs.find((t) => t.id === tabHistory[tabHistory.length - 1]) : undefined;
 
   function toggleTheme() {
     const next = theme === 'paper' ? 'night' : 'paper';
@@ -70,7 +104,7 @@ function Shell({ user }: { user: User }) {
           <Wordmark />
           <nav className="flex gap-5" aria-label="Sections">
             {tabs.map((t) => (
-              <button key={t.id} onClick={() => setTab(t.id)} aria-current={tab === t.id ? 'page' : undefined}
+              <button key={t.id} onClick={() => navigateTab(t.id)} aria-current={tab === t.id ? 'page' : undefined}
                 className={cx('font-cond text-[15px] font-semibold', tab === t.id ? 'text-ink underline decoration-2 underline-offset-[18px]' : 'text-ink-3 hover:text-ink')}>
                 {t.label}
               </button>
@@ -92,6 +126,11 @@ function Shell({ user }: { user: User }) {
         </div>
       </header>
       <main className="mx-auto max-w-[1400px] px-4 py-8 sm:px-6">
+        {prevTab && (
+          <div className="mb-5">
+            <BackBtn onClick={goBackTab} label={`Back to ${prevTab.label}`} />
+          </div>
+        )}
         <ErrorBoundary resetKey={tab}>
           {tab === 'board' && <Control />}
           {tab === 'desk' && user.hospitalId && <Desk hospitalId={user.hospitalId} />}

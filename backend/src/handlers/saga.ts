@@ -7,7 +7,7 @@ import { districtSnapshot, getHospital } from '../lib/capacity';
 import { forecast6hMap } from '../lib/forecast';
 import { HttpError } from '../lib/http';
 import { placeHold, releaseHold } from '../lib/holds';
-import { rankHospitals } from '../lib/matcher';
+import { rankWithRoadEtas } from '../lib/matchRoad';
 import { getReferral, storeOfferToken, transitionState } from '../lib/referrals';
 import { OFFER_SECONDS, signalOffer } from '../lib/saga';
 import type { ReferralState } from '../shared/types';
@@ -36,7 +36,7 @@ export async function handler(ev: StepEvent): Promise<Record<string, unknown>> {
       if (!from) return { stop: true, state: ref.state };
       // Rerouting with the patient already on board: rank from where the ambulance is now.
       const unit = ref.resumeState === 'IN_TRANSIT' && ref.ambulanceId ? await getAmbulance(ref.ambulanceId) : null;
-      const { candidates } = rankHospitals(hospitals, ref.needs, unit ?? from, {
+      const { candidates } = await rankWithRoadEtas(hospitals, ref.needs, unit ?? from, {
         excludeHospitalIds: [ref.fromHospitalId, ...(ref.excluded ?? [])],
         priority: ref.priority,
         forecast6h,

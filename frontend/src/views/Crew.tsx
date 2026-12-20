@@ -1,7 +1,7 @@
 // Ambulance crew app: phone-first. One big button for the next step, the two stops with ETAs,
 // and optional GPS sharing that keeps everyone's ETA honest.
 import { useEffect, useRef, useState } from 'react';
-import type { ReferralState } from '@shared/types';
+import type { EnRouteKind, Isbar, ReferralState } from '@shared/types';
 import { api, type CrewJob } from '../lib/api';
 import { flush, sendOrQueue, useOutbox } from '../lib/outbox';
 import { DEPARTMENTS, EQUIPMENT, cx, hhmm, minsUntil } from '../lib/format';
@@ -25,6 +25,14 @@ export function Crew({ username }: { username: string }) {
   const gps = useGps();
   // Steps pressed while offline show at once; the server catches up when the queue is sent.
   const [pressed, setPressed] = useState<ReferralState | null>(null);
+  const dismissKey = `shishirsetu.noticeDismissed.${username}`;
+  const [dismissedAt, setDismissedAt] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem(dismissKey);
+    } catch {
+      return null;
+    }
+  });
 
   // Last known job, so the screen still opens with no network.
   const cacheKey = `shishirsetu.crewjob.${username}`;
@@ -37,6 +45,10 @@ export function Crew({ username }: { username: string }) {
       }
     }
   }, [job.data, cacheKey]);
+  const currentRefId = job.data?.referral?.id ?? null;
+  useEffect(() => {
+    setPressed(null);
+  }, [currentRefId]);
   const cached = (() => {
     try {
       return JSON.parse(localStorage.getItem(cacheKey) ?? 'null') as CrewJob | null;
@@ -56,6 +68,17 @@ export function Crew({ username }: { username: string }) {
   const next = ref ? NEXT[ref.state] : undefined;
   const offline = !box.online || (!!job.error && !job.data);
   const headingTo = ref?.state === 'DISPATCHED' ? from : to;
+
+  const notice = !ref && unit.lastNotice && dismissedAt !== unit.lastNotice.at ? unit.lastNotice : null;
+  const dismissNotice = () => {
+    if (!unit.lastNotice) return;
+    setDismissedAt(unit.lastNotice.at);
+    try {
+      localStorage.setItem(dismissKey, unit.lastNotice.at);
+    } catch {
+      /* ignore */
+    }
+  };
 
   return (
     <div className="mx-auto max-w-lg space-y-8">
@@ -83,6 +106,22 @@ export function Crew({ username }: { username: string }) {
 
       {!ref ? (
         <>
+          {notice && (
+            <div className="border-l-[3px] border-crit bg-crit/5 p-4 text-[14px]">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="font-semibold text-crit">Transfer {notice.refId} cancelled</p>
+                  <p className="mt-1 text-ink">
+                    {notice.patientLabel} — <b>{notice.reason}</b>
+                  </p>
+                  <p className="num mt-1 text-xs text-ink-3">
+                    Cancelled by {notice.by} at {hhmm(notice.at)}. Your unit is available for dispatch.
+                  </p>
+                </div>
+                <Btn variant="quiet" onClick={dismissNotice}>Dismiss</Btn>
+              </div>
+            </div>
+          )}
           <Empty>
             No transfer assigned to unit {unit.id}. Stay ready: when a hospital accepts a patient near you, the job appears here.
           </Empty>
@@ -147,6 +186,16 @@ export function Crew({ username }: { username: string }) {
           )}
 
           <StateTrack state={ref.state} />
+
+          <CrewTreatmentLog
+            fromName={from?.name ?? ref.fromHospitalId}
+            isbar={data.isbar ?? null}
+            onLog={async (entry) => {
+              const queued = await sendOrQueue('isbar', { isbar: entry });
+              if (!queued) await job.refresh();
+              return queued;
+            }}
+          />
         </>
       )}
 
@@ -220,6 +269,101 @@ function useGps() {
   }, [on]);
 
   return { on, lastSent, error, toggle: () => setOn((v) => !v) };
+}
+
+function CrewTreatmentLog({
+  fromName,
+  isbar,
+  onLog,
+}: {
+  fromName: string;
+  isbar: Isbar | null;
+  onLog: (entry: { id: string; kind: EnRouteKind; text: string; spo2?: number; rr?: number }) => Promise<boolean>;
+}) {
+  const [kind, setKind] = useState<EnRouteKind>('o2');
+  const [text, setText] = useState('');
+  const [spo2, setSpo2] = useState('');
+  const [rr, setRr] = useState('');
+  const [savedMsg, setSavedMsg] = useState<string | null>(null);
+  const act = useAction();
+
+  const submit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!text.trim()) return;
+    act.run('log', async () => {
+      const queued = await onLog({
+        id: crypto.randomUUID(),
+        kind,
+        text: text.trim(),
+        spo2: spo2.trim() ? Number(spo2) : undefined,
+        rr: rr.trim() ? Number(rr) : undefined,
+      });
+      setText('');
+      setSpo2('');
+      setRr('');
+      setSavedMsg(queued ? 'Saved offline — will sync when online' : 'Sent to receiving hospital');
+    });
+  };
+
+  return (
+    <Section title="Clinical handover (ISBAR)">
+      {isbar && isbar.medsGiven.length > 0 && (
+        <div className="mb-4 border-l-2 border-ink bg-sheet p-3 text-[13px]">
+          <p className="label mb-1">Given at {fromName}</p>
+          <ul className="space-y-0.5">
+            {isbar.medsGiven.map((m) => (
+              <li key={m.id}>
+                <b>{m.drug}</b> {m.dose}
+                {m.route ? ` (${m.route})` : ''} <span className="num text-xs text-ink-3">· {hhmm(m.at)}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {isbar?.recommendation && (
+        <p className="mb-4 text-[13px] text-ink-2">
+          <span className="label mr-1.5">Handover note</span>
+          {isbar.recommendation}
+        </p>
+      )}
+      <form onSubmit={submit} className="space-y-2 border-t border-rule pt-3 text-[13px]">
+        <p className="label">Log treatment during journey</p>
+        <div className="flex flex-wrap gap-2">
+          <select value={kind} onChange={(e) => setKind(e.target.value as EnRouteKind)} aria-label="Entry type">
+            <option value="o2">Oxygen</option>
+            <option value="med">Medication</option>
+            <option value="vital">Repeat vitals</option>
+            <option value="note">Note</option>
+          </select>
+          <input className="min-w-[160px] flex-1" placeholder="e.g. 10 L non-rebreather mask" value={text} onChange={(e) => setText(e.target.value)} />
+        </div>
+        <div className="flex items-center gap-2">
+          <input className="num w-24" inputMode="decimal" placeholder="SpO₂ %" value={spo2} onChange={(e) => setSpo2(e.target.value.replace(/[^\d]/g, ''))} />
+          <input className="num w-24" inputMode="decimal" placeholder="RR /min" value={rr} onChange={(e) => setRr(e.target.value.replace(/[^\d]/g, ''))} />
+          <Btn type="submit" variant="ghost" className="ml-auto" busy={!!act.busy} disabled={!text.trim()}>
+            Add log
+          </Btn>
+        </div>
+        <ErrorLine>{act.error}</ErrorLine>
+        {savedMsg && <p className="text-xs text-free">{savedMsg}</p>}
+      </form>
+      {isbar && isbar.enRoute.length > 0 && (
+        <ul className="mt-4 divide-y divide-rule border-t border-rule text-[12px]">
+          {isbar.enRoute.map((e) => (
+            <li key={e.id} className="flex justify-between gap-2 py-1.5">
+              <span>
+                <span className="label mr-1.5">{e.kind}</span>
+                {e.text}
+                {e.spo2 !== undefined && ` · SpO₂ ${e.spo2}%`}
+                {e.rr !== undefined && ` · RR ${e.rr}`}
+              </span>
+              <span className="num shrink-0 text-ink-3">{hhmm(e.at)}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Section>
+  );
 }
 
 /** Dispatch picks the nearest free unit, so a job may go to another crew: say which. */

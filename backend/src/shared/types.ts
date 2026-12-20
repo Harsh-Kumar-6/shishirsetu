@@ -9,6 +9,25 @@ export type Role = (typeof ROLES)[number];
 export const PRIORITIES = ['P1', 'P2', 'P3', 'P4'] as const;
 export type Priority = (typeof PRIORITIES)[number];
 
+export const CANCEL_REASONS = [
+  'PATIENT_STABILIZED',
+  'GOING_ELSEWHERE',
+  'FAMILY_DECLINED',
+  'PATIENT_EXPIRED',
+  'DUPLICATE_OR_ERROR',
+  'OTHER',
+] as const;
+export type CancelReasonCode = (typeof CANCEL_REASONS)[number];
+
+export const CANCEL_REASON_LABELS: Record<CancelReasonCode, string> = {
+  PATIENT_STABILIZED: 'Patient stabilized',
+  GOING_ELSEWHERE: 'Transferred elsewhere',
+  FAMILY_DECLINED: 'Family declined transfer',
+  PATIENT_EXPIRED: 'Patient expired',
+  DUPLICATE_OR_ERROR: 'Created in error / duplicate',
+  OTHER: 'Other reason',
+};
+
 export type ReferralState =
   | 'CREATED'
   | 'TRIAGED'
@@ -82,6 +101,38 @@ export interface Patient {
   notes?: string;
 }
 
+export interface MedGiven {
+  id: string;
+  drug: string;
+  dose: string;
+  route?: string;
+  at: string;
+  by: string;
+}
+
+export type EnRouteKind = 'med' | 'o2' | 'vital' | 'note';
+
+export interface EnRouteEntry {
+  id: string;
+  at: string;
+  kind: EnRouteKind;
+  text: string;
+  spo2?: number;
+  rr?: number;
+  by: string;
+}
+
+export interface Isbar {
+  situation: string;
+  background: string;
+  assessment: string;
+  recommendation: string;
+  medsGiven: MedGiven[];
+  enRoute: EnRouteEntry[];
+  updatedAt: string;
+  updatedBy: string;
+}
+
 export interface Referral {
   id: string;
   state: ReferralState;
@@ -107,6 +158,13 @@ export interface Referral {
   resumeState?: ReferralState;
   /** Name of the saga execution currently driving this referral. */
   sagaRun?: string;
+  /** Recorded when the referral is cancelled mid-way. */
+  cancelReason?: string;
+  cancelReasonCode?: CancelReasonCode;
+  cancelledBy?: string;
+  cancelledAt?: string;
+  /** Bumped whenever the ISBAR handover sheet changes (drives live push on REF# META). */
+  isbarUpdatedAt?: string;
   createdBy: string;
   createdAt: string;
   updatedAt: string;
@@ -146,6 +204,8 @@ export interface Candidate {
   name: string;
   etaMin: number;
   distanceKm: number;
+  /** 'road' = Location Service route in current traffic; 'estimate' = straight-line fallback. */
+  etaSource?: 'road' | 'estimate';
   available: number;
   score: number;
   parts: ScoreParts;
@@ -167,6 +227,16 @@ export interface MatchResult {
 
 export type AmbulanceStatus = 'free' | 'to_pickup' | 'with_patient' | 'at_hospital';
 
+export interface AmbulanceNotice {
+  kind: 'CANCELLED';
+  refId: string;
+  patientLabel: string;
+  reason: string;
+  reasonCode?: CancelReasonCode;
+  by: string;
+  at: string;
+}
+
 export interface Ambulance {
   id: string;
   unitType: 'ALS' | 'BLS';
@@ -176,6 +246,8 @@ export interface Ambulance {
   crew: string;
   baseHospitalId: string;
   refId?: string;
+  /** Last job-change notice shown to the crew (e.g. why an assigned transfer vanished). */
+  lastNotice?: AmbulanceNotice;
   /** When the road ETA was last recomputed from this unit's GPS (throttle). */
   etaAt?: string;
   updatedAt: string;
