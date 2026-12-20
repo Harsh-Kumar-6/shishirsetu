@@ -1,4 +1,4 @@
-// λ saga steps, called by the referral state machine (section 06 of the approach doc).
+// λ saga steps, called by the referral state machine.
 // Every step re-reads the referral and is safe to retry: Step Functions may run a step twice,
 // and a desk may click Accept in the same second the offer times out.
 import { raiseAlert } from '../lib/alerts';

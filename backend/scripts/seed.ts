@@ -32,7 +32,7 @@ interface Seed {
 const DEPT_NAMES: Record<string, string> = { PULMO: 'Pulmonology', PEDS: 'Paediatrics', ANES: 'Anaesthesia' };
 const EQUIP_NAMES: Record<string, string> = { VENT: 'Ventilator', BIPAP: 'BiPAP', HFNC: 'High-flow O₂' };
 
-// Story from the approach doc: A is full and refers out, B's ventilator is down,
+// Demo story: A is full and refers out, B's ventilator is down,
 // C is the best match, D is close but nearly full, E is far with space.
 const HOSPITALS: Seed[] = [
   { id: 'A', name: 'Civil Hospital A', short: 'CH-A', tier: 'CH', lat: 28.7041, lng: 77.1025, o2Hours: 7, avgAcceptSec: 95,

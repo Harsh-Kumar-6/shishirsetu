@@ -1,4 +1,4 @@
-// Role rules from section 03 of the approach doc.
+// Who may do what: the role rules, mirrored by the Cedar policies in template.yaml.
 //
 // Source of truth: Cedar policies in Amazon Verified Permissions (template.yaml -> PolicyStore).
 // Every API permission check calls IsAuthorized. The same rules are mirrored here in code (isAllowed):

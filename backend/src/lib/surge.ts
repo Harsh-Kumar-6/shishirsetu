@@ -1,4 +1,4 @@
-// Winter surge model (section 12). Pure functions, unit-tested.
+// Winter surge model. Pure functions, unit-tested.
 // Honest scope: a transparent rule-based model with illustrative coefficients, not a trained one.
 // It combines live air quality and night temperature (from Open-Meteo) with each ward's own recent
 // occupancy trend, and says which hospitals will fill up next so referrals avoid them early.
